@@ -1,0 +1,9 @@
+# Copy to .dev.vars (git-ignored) before `bun run dev`.
+
+# Required. Any random string locally; `wrangler secret put SESSION_SECRET` in prod.
+SESSION_SECRET=local-dev-secret-change-me
+
+# Optional — set BOTH to route softening through Gemini Flash. Leave them unset
+# and the deterministic rule softener in @repo/core handles every request.
+# AI_GATEWAY_BASE_URL=https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio
+# GEMINI_API_KEY=

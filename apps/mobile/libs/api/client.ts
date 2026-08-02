@@ -1,0 +1,91 @@
+// The only place that talks to the API.
+//
+// Every response is parsed through the valibot schema from @repo/core before it
+// reaches a screen. If the server ships a shape we do not expect, the screen
+// gets a real error instead of a half-built object that renders as `undefined`
+// (rule 8). The API validates the same schemas on the way in, so the two sides
+// cannot drift silently.
+
+import { ErrorResponseSchema } from '@repo/core';
+import * as v from 'valibot';
+
+const BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787').replace(/\/+$/, '');
+
+const REQUEST_TIMEOUT_MS = 8000;
+
+/** Error codes the UI maps onto `error.<code>` i18n keys. */
+export type ApiErrorCode =
+  | 'too_hot'
+  | 'night_snack'
+  | 'unauthorized'
+  | 'not_found'
+  | 'offline'
+  | 'unknown';
+
+export class ApiError extends Error {
+  constructor(
+    readonly code: ApiErrorCode,
+    message: string,
+    readonly status?: number
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+function codeFor(status: number, raw: string | undefined): ApiErrorCode {
+  if (raw === 'too_hot' || raw === 'night_snack' || raw === 'unauthorized' || raw === 'not_found') {
+    return raw;
+  }
+  if (status === 401) return 'unauthorized';
+  if (status === 404) return 'not_found';
+  return 'unknown';
+}
+
+export interface RequestOptions<TSchema extends v.GenericSchema> {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  body?: unknown;
+  token?: string | null;
+  /** Omit for endpoints that return no body. */
+  schema?: TSchema;
+  signal?: AbortSignal;
+}
+
+export async function apiRequest<TSchema extends v.GenericSchema>(
+  path: string,
+  { method = 'GET', body, token, schema, signal }: RequestOptions<TSchema> = {}
+): Promise<v.InferOutput<TSchema>> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (token) headers.authorization = `Bearer ${token}`;
+
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    // DNS failure, timeout, airplane mode — all the same to the user.
+    throw new ApiError('offline', 'Could not reach the server.');
+  }
+
+  if (!response.ok) {
+    const parsed = v.safeParse(ErrorResponseSchema, await response.json().catch(() => null));
+    const code = parsed.success ? parsed.output.error.code : undefined;
+    const message = parsed.success ? parsed.output.error.message : `HTTP ${response.status}`;
+    throw new ApiError(codeFor(response.status, code), message, response.status);
+  }
+
+  if (!schema) return undefined as v.InferOutput<TSchema>;
+
+  const parsed = v.safeParse(schema, await response.json().catch(() => null));
+  if (!parsed.success) {
+    throw new ApiError('unknown', `The server sent something ${path} did not expect.`);
+  }
+  return parsed.output;
+}
+
+export { BASE_URL };

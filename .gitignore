@@ -7,6 +7,7 @@ node_modules
 
 # Local env files
 .env
+.dev.vars
 .env.local
 .env.development.local
 .env.test.local
@@ -17,6 +18,19 @@ coverage
 
 # Turbo
 .turbo
+
+# Cloudflare
+.wrangler
+
+# Expo
+.expo
+android/
+ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
 
 # Vercel
 .vercel

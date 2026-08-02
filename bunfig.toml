@@ -1,0 +1,9 @@
+# React Native's tooling (Metro, babel-preset-expo, expo-router's entry, the
+# autolinking scripts) assumes an npm-style flat node_modules and resolves peer
+# dependencies it never declares. Bun 1.3's default isolated linker breaks that
+# with "Unable to resolve module @expo/metro-runtime"-style errors that are not
+# actually missing dependencies.
+#
+# Hoisted is the layout every Expo monorepo guide assumes. Keep it.
+[install]
+linker = "hoisted"

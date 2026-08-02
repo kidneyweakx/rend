@@ -1,0 +1,22 @@
+// Every MMKV key in the app, in one place, so nothing gets written under a
+// stringly-typed key that only exists at one call site.
+
+/** Instance `rend.prefs` — the account and the user's choices. Never auto-cleared. */
+export const PREF_KEYS = {
+  session: 'session.v1',
+  themeId: 'theme.id',
+  themeMode: 'theme.mode',
+  customAccent: 'theme.customAccent',
+  tintIntensity: 'theme.tintIntensity',
+  increaseContrast: 'theme.increaseContrast',
+  language: 'i18n.language',
+  showOriginals: 'reader.showOriginals',
+  onboarded: 'onboarding.done.v1',
+} as const;
+
+/** Instance `rend.cache` — regenerable. Settings → 清掉快取 wipes exactly this. */
+export const CACHE_KEYS = {
+  feed: 'feed.page1.v1',
+  draft: 'compose.draft.v1',
+  draftCategory: 'compose.draft.category.v1',
+} as const;

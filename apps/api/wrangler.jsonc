@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rend-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Everything rend stores lives in one bucket. Key layout: src/storage/keys.ts.
+  "r2_buckets": [
+    {
+      "binding": "REND_BUCKET",
+      "bucket_name": "rend",
+      "preview_bucket_name": "rend-preview"
+    }
+  ],
+
+  "vars": {
+    // Set to the Gemini Flash model id you want the softener to call. Only used
+    // once AI_GATEWAY_BASE_URL and GEMINI_API_KEY are also present — until then
+    // the deterministic rule softener in @repo/core handles every request.
+    "GEMINI_MODEL": "gemini-flash-latest"
+  }
+
+  // Secrets — never in this file:
+  //   wrangler secret put SESSION_SECRET     (required)
+  //   wrangler secret put GEMINI_API_KEY     (optional, enables the Gemini path)
+  // and set AI_GATEWAY_BASE_URL to your Cloudflare AI Gateway google-ai-studio
+  // endpoint, e.g.
+  //   https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio
+  //
+  // Locally, put the same keys in apps/api/.dev.vars (git-ignored).
+}

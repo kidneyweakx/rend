@@ -1,159 +1,102 @@
-# Turborepo starter
+# rend（軟）
 
-This Turborepo starter is maintained by the Turborepo core team.
+> 「Threads 太脆容易碎，來 rend 這裡軟爛一下。」
 
-## Using this example
+Threads 的反面。一個刻意做得很難吵架的社群 App：
 
-Run the following command:
+- **沒有讚，沒有轉發。** 只有 🧋 喝一口、🫠 融化了、☁️ 飄過。
+- **字詞降溫器。** 偵測到政治戰、男女戰、情緒勒索、密集驚嘆號的貼文，會在存下來之前被改寫，而且在 feed 裡真的會變淡、變小。
+- **「算了啦」按鈕。** 火藥味太重的草稿**沒有發布按鈕** — 底下只有一顆大大的「算了啦」，按下去會跳煙火跟你說恭喜節省了 20 分鐘的人生。
+- **宵夜模式。** 台北時間 23:00–04:00，全站只剩食物，嚴肅話題明天再說。
+- **防捲機制。** 連續滑 15 分鐘，畫面變成滿版水豚：「你已經看夠多和平訊息了，現在去喝杯水或伸展一下。」
+- **推薦不看互動數。** 排序只有「軟度」和「新鮮度」，加上分類與作者輪替。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西。
 
-```sh
-npx create-turbo@latest
+產品構想在 [`spec.md`](./spec.md)，工程規則在 [`CLAUDE.md`](./CLAUDE.md)。
+
+## 這個 repo 裡有什麼
+
+| Package | 是什麼 |
+|---------|--------|
+| `apps/mobile` | Expo Router App（SDK 57 / RN 0.86），MMKV 本地儲存 |
+| `apps/api` | Cloudflare Worker：Hono + valibot + R2 |
+| `packages/core` | 共用 domain：降溫器、吵架偵測、宵夜時間、防捲計時、valibot schema |
+| `apps/web`、`apps/docs`、`packages/ui` | create-turbo 留下來的 Next.js 樣板，還沒開始動 |
+
+`packages/core` 是重點：**降溫邏輯只有一份**。手機端在你打字時跑它做即時預覽，API 在存檔前跑同一個函式 — 所以預覽看到什麼，發出去就是什麼，而改過的 client 也繞不過檢查。
+
+## 跑起來
+
+```bash
+bun install
 ```
 
-## What's inside?
+### API
 
-This Turborepo includes the following packages/apps:
-
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `eslint-config-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo build
+```bash
+cd apps/api
+cp .dev.vars.example .dev.vars     # 填一個隨便的 SESSION_SECRET
+bun run dev                        # wrangler dev → http://localhost:8787
+bun run seed                       # （選用）灌一些本機貼文，dev 專用
 ```
 
-Without global `turbo`, use your package manager:
+部署前：
 
-```sh
-cd my-turborepo
-npx turbo build
-bun dlx turbo build
-bun exec turbo build
+```bash
+bunx wrangler r2 bucket create rend
+bunx wrangler secret put SESSION_SECRET
+bunx wrangler deploy
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+### App
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+MMKV 是 Nitro module，**Expo Go 跑不起來**，需要 native build：
 
-```sh
-turbo build --filter=docs
+```bash
+cd apps/mobile
+cp .env.example .env.local         # EXPO_PUBLIC_API_URL；實機要填電腦的 LAN IP
+bun run ios                        # 或 bun run android
 ```
 
-Without global `turbo`:
+### 全部
 
-```sh
-npx turbo build --filter=docs
-bun exec turbo build --filter=docs
-bun exec turbo build --filter=docs
+```bash
+bun run check-types
+bun run test
 ```
 
-### Develop
+## API
 
-To develop all apps and packages, run the following command:
+| Method | Path | 做什麼 |
+|--------|------|--------|
+| `POST` | `/v1/session` | 建立匿名帳號，回 `{ userId, handle, token }` |
+| `GET` | `/v1/session` | 我是誰 |
+| `GET` | `/v1/feed?cursor=&limit=&exclude=` | 推薦過的一頁，附目前模式（`normal` / `night_snack`） |
+| `POST` | `/v1/posts` | 發文。伺服器端降溫；太熱的回 `422 too_hot` |
+| `GET` | `/v1/posts/:id` | 單篇 |
+| `DELETE` | `/v1/posts/:id` | 刪自己的 |
+| `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
+| `POST` | `/v1/soften` | 預覽伺服器會存成什麼樣 |
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
+驗證用 `Authorization: Bearer <token>`。Token 是 HMAC 簽的 user id，帳號就是裝置 — 沒有 email、沒有密碼、沒有找回。
 
-```sh
-cd my-turborepo
-turbo dev
+### R2 裡長什麼樣
+
+```
+posts/<postId>.json          貼文本體；ranking 用的欄位放在 customMetadata
+reactions/<postId>/<userId>  零 byte 物件，kind 放在 customMetadata
+users/<userId>.json          帳號
 ```
 
-Without global `turbo`, use your package manager:
+`postId` 開頭是反轉過的 timestamp，所以 `list({ prefix: 'posts/' })` 依字典序回來就是由新到舊 —— **key 本身就是索引**，沒有另一份需要維持一致性的索引物件。反應是一個使用者一個 key，所以不會有計數器 race，重複按也不會重複計。
 
-```sh
-cd my-turborepo
-npx turbo dev
-bun exec turbo dev
-bun exec turbo dev
-```
+## Gemini Flash
 
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+降溫預設走 `packages/core` 裡的規則引擎：確定性、離線可跑、手機和伺服器結果一致。
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+`apps/api/src/ai/softener.ts` 是接口。設好 `AI_GATEWAY_BASE_URL`（Cloudflare AI Gateway 的 google-ai-studio endpoint）、`GEMINI_API_KEY`、`GEMINI_MODEL` 三個之後，降溫就換成 Gemini Flash 改寫。
 
-```sh
-turbo dev --filter=web
-```
+不管走哪一條：
 
-Without global `turbo`:
-
-```sh
-npx turbo dev --filter=web
-bun exec turbo dev --filter=web
-bun exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-bun exec turbo login
-bun exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-bun exec turbo link
-bun exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+1. 模型只產出文字。熱度分數、改動清單、engine 標籤都是我們自己算的。
+2. 空的、超長、或比規則版還熱的改寫會被丟掉，退回規則版。
+3. `softenedBy` 誠實標示實際用了哪一個 —— regex 改的字不會掛 AI 標籤。

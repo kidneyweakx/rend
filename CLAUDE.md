@@ -1,0 +1,269 @@
+# rend (軟) — Repository Guide for Claude
+
+Threads 的反面。一個「反炎上」的社群：沒有讚、沒有轉發、沒有排行榜，貼文送出前會先被降溫，晚上 11 點之後只准聊食物，滑太久會出現水豚叫你去喝水。
+
+Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package，turborepo 管理，bun 當 package manager。
+
+## Agent operations (read first, every session)
+
+- **UI 規則在下面（rules 1–11），寫任何 UI 之前先讀完。** 這些規則不是風格偏好，每一條背後都有踩過的坑。
+- **Domain 邏輯的唯一來源是 `packages/core`。** 降溫器、熱度偵測、宵夜時間、防捲計時、valibot schema 都在那裡。App 和 API 呼叫同一份函式 — 這是為什麼 compose 畫面的預覽跟伺服器實際存下來的字一模一樣。不要在 app 或 api 裡重寫一份。
+- **Never read, print, or commit**: `apps/api/.dev.vars`（本機 secrets）、任何 `.env*`。`.dev.vars.example` 和 `.env.example` 才是可以動的。
+- **Verify before claiming done**: `bun run check-types && bun run test`。動到 `packages/core` 或 `apps/api/src/rank` 的話，測試一定要跟著改。
+- **MMKV 需要 native build。** `bun run ios` / `bun run android`，Expo Go 跑不起來（MMKV 是 Nitro module）。
+
+## Layout
+
+| Path | Purpose |
+|------|---------|
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口 |
+| `apps/mobile/` | Expo Router App |
+| `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
+| `apps/mobile/context/ThemeContext.tsx` | 顏色的唯一來源 |
+| `apps/mobile/constants/DesignSystem.ts` | `Spacing` `Radius` `Typography` `Shadow` `Motion` `Size`。靜態 token，**沒有顏色** |
+| `apps/mobile/libs/storage/` | MMKV。`prefs`（帳號＋設定，不會被清）與 `cache`（feed 快照＋草稿，可以清） |
+| `apps/mobile/libs/i18n/` | 扁平 dotted-key JSON。`zh-Hant.json` 是 source of truth |
+| `apps/mobile/libs/api/` | 唯一會發 request 的地方 |
+| `apps/web/`, `apps/docs/` | create-turbo 留下來的 Next.js 樣板，還沒動過 |
+
+## The product rules, in code
+
+這四件事是 rend 之所以是 rend 的原因。改之前先確定你知道自己在拆什麼：
+
+1. **降溫器**（`packages/core/soften.ts`）— 貼文在 API 端被改寫後才存下來。Client 端跑同一個函式做即時預覽。
+2. **算了啦**（`app/compose.tsx` + `POST /v1/posts` 回 422 `too_hot`）— `heat.level === 'hot'` 的草稿**沒有發布按鈕**。不是確認對話框，不是警告，是那顆按鈕不存在。伺服器也擋，所以改過的 client 繞不過去。
+3. **宵夜模式**（`packages/core/night.ts`）— 23:00–04:00 台北時間只收 `food_treaty`。**伺服器說了算**，手機時鐘沒有投票權。
+4. **防捲機制**（`packages/core/grind.ts`）— 連續滑 15 分鐘出現水豚。累加器放在 ref，只有「鎖住了沒」是 React state。
+
+還有一條寫在 `src/rank/recommend.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看「軟度」和「新鮮度」，剩下的是分類與作者的輪替。
+
+## Mandatory rules — read before writing UI code
+
+### 1. Buttons → `ThemedButton` / `ThemedIconButton`
+
+```tsx
+import { ThemedButton, ThemedIconButton } from '@/components/themed';
+
+<ThemedButton label={t('compose.publish')} onPress={publish} size="lg" fullWidth />
+<ThemedButton variant="secondary" label={t('common.cancel')} onPress={close} />
+<ThemedButton variant="destructive" label={t('post.delete')} onPress={remove} />
+
+<ThemedIconButton
+  accessibilityLabel={t('common.close')}
+  icon={(color, size) => <Ionicons name="close" size={size} color={color} />}
+  onPress={close}
+/>
+```
+
+**不要每個畫面自己刻一顆 `PrimaryButton` / `CtaButton`。** 真的需要新 variant 就擴充 `ThemedButton`，但先討論。
+
+#### Sizing
+
+- `sm`（36 min-height）— chip、inline action
+- `md`（44 min-height，預設）— 符合 iOS HIG / WCAG 2.5.5
+- `lg`（54 min-height）— 主要 CTA：發布、算了啦
+
+#### Stretching
+
+`fullWidth` 用的是 `alignSelf: 'stretch'`，所以按鈕只會變寬、**永遠不會變高**。在 column 方向的 parent 裡對按鈕下 `flex: 1` 會讓它撐滿整個剩餘高度 — 這就是那個 bug。兩顆並排時，各自包一層 `<View style={{ flex: 1 }}>`，內層按鈕給 `fullWidth`。
+
+#### Accent 上面的文字顏色 — **不要寫死**
+
+`ThemedButton` 會呼叫 `readableTextOn(accent)` 決定要白字還是接近黑的字。使用者可以自訂 accent，挑到淺色（奶茶、淡藍）時白字的對比會低到看不見。這個 helper 守的是 WCAG AA-large（3:1）。
+
+自己要在 accent 底色上畫字的時候：
+
+```ts
+import { readableTextOn } from '@/components/themed';
+const fg = readableTextOn(theme.accent);
+```
+
+### 2. Text → `ThemedText`（或 Typography token）
+
+```tsx
+<ThemedText variant="headlineLarge">{t('feed.title')}</ThemedText>
+<ThemedText variant="bodyMedium" tone="secondary">{t('feed.empty.body')}</ThemedText>
+<ThemedText variant="caption" tone="error">{t('error.offline')}</ThemedText>
+```
+
+`scale` prop 只有一個用途：降溫器讓熱貼文縮小（`visualDamping()`）。其他地方不要用。
+
+已經在 styled component 裡面、`ThemedText` 太重的話，從 `constants/DesignSystem` import `Typography` 展開。**絕對不要**寫 `fontSize: 14, fontWeight: '600'`。
+
+### 3. Surfaces / cards → `ThemedSurface`
+
+```tsx
+<ThemedSurface variant="card" padded />     // 一般卡片
+<ThemedSurface variant="elevated" />        // sheet / modal
+<ThemedSurface variant="outlined" />        // 只有邊框
+<ThemedSurface variant="sunken" />          // 凹進去的區塊，例如降溫預覽
+```
+
+真的要 inline：`{ backgroundColor: theme.background.secondary, borderColor: theme.glassBorder, borderWidth: 1 }`。
+
+### 4. 顏色來自 `useTheme()`，不寫死 hex
+
+| ❌ Don't | ✅ Do |
+|---------|------|
+| `color: '#FFFFFF'` | `color: theme.text.primary`（或 `<ThemedText />`） |
+| `backgroundColor: '#1A1A1A'` | `backgroundColor: theme.background.secondary` |
+| `borderColor: '#2A2A2A'` | `borderColor: theme.glassBorder` |
+| `backgroundColor: '#C89F7B'` | `backgroundColor: theme.accent` |
+
+Hex 只有三個地方合法：
+
+- `ThemeContext.tsx` 裡 `THEMES` 的品牌色
+- `components/themed/contrast.ts` 的 `ON_DARK` / `ON_LIGHT`
+- `constants/DesignSystem.ts` 的 shadow color
+
+在畫面裡加一個 `const BG = '#0A0A0A'` 就是反模式 — 使用者換主題的時候那個畫面不會跟著變。
+
+### 5. 不要打斷 `themeMode` / `tintIntensity` / `increaseContrast`
+
+`ThemeContext` 已經把這三顆旋鈕接進 `resolvePalette()` 了。自己推導顏色的話，從 `theme.*` 推，不要從 `THEMES.milk.text.primary` 推。
+
+light 和 dark 都是真的實作，不是 dark 硬撐。新增 theme 的時候兩套 palette 都要給。
+
+### 6. Touch targets
+
+最小 `44 × 44`（iOS HIG / WCAG 2.5.5）。`ThemedButton size="md"` 已經符合；自己刻的話用 `Size.minTouchTarget`。反應 pill 看起來比 44 小，但它的 `minHeight` 是 44 — 不要為了視覺再調小。
+
+### 7. Haptics
+
+用 `hapticsBridge`：`selection`（選擇）、`tap`（導航）、`success`（完成、算了啦）、`warning`（有風險的動作）。`ThemedButton` 預設會挑對的那個，只有真的有理由才覆寫 `haptic="…"`。
+
+### 8. 沒有假資料 — 一次都不行
+
+任何看起來像真實、計算過、屬於某個使用者或某篇貼文的資料，**都必須來自真實來源**。拿不到就顯示真的 loading 或 error，不要生一個看起來很合理的東西塞進去。
+
+明確禁止：
+
+- ❌ **hash / seed / random 生出看起來很像算過的數字**。分析失敗就回 `null`，畫錯誤狀態。
+- ❌ **在通用畫面裡寫死某篇貼文的內容**（作者名、貼文內文、反應數）。
+- ❌ **production code path 上的 mock 陣列**（`const SAMPLE_POSTS = [...]`）。Mock 只能待在 `__tests__/` 或 `apps/api/scripts/seed.ts` 這種明確的 dev 工具裡。
+- ❌ **假的計數、統計、排名**。
+- ❌ **對降溫來源說謊**。`softenedBy` 是 `'none' | 'rules' | 'gemini-flash'`，UI 顯示哪一個就是哪一個。regex 改的字不准掛 AI 標籤。
+- ❌ **編造熱度訊號**。`HeatSignal.match` 一定是輸入裡真的出現過的子字串 — 我們不會跟使用者說「這看起來很政治」卻指不出是哪個字。
+
+三種真實狀態：
+
+| State | 畫什麼 |
+|-------|--------|
+| `loading` | Skeleton — 而且只在冷啟動 |
+| `ready` | 真的值 |
+| `error` / `null` | 「拿不到貼文」— 明確表示**沒有資料**，不是猜的 |
+
+判斷標準：**這個畫面截圖出去，會不會讓人以為我們知道其實我們不知道的事？** 會的話就是假資料。
+
+### 9. State ownership → render state 要小、要近
+
+React state 是給「會改變畫面」的值用的。不要把每個互動、每次 scroll tick、每個 async 階段都塞進畫面根部。
+
+| State kind | Default owner |
+|------------|---------------|
+| 手勢／動畫／scroll tick | Reanimated `SharedValue` 或 ref |
+| in-flight flag、AbortController、不會被 render 的東西 | `useRef` |
+| 從 props/state 推得出來的值 | `useMemo` 或直接算，不要鏡射成 `useState` |
+| 會跨畫面的偏好設定 | MMKV + `useMMKV*` hook |
+| Modal 開關、目前分類 | 渲染那個控制項的最小 component |
+| 大的 async resource（`data/loading/error`） | 一個 reducer，不是三個散在畫面裡的 setter |
+
+實例：`useFeed()` 是一個 reducer，`useGrindLock()` 把累加器放在 ref、只有 `locked` 是 state。加新的 feed 控制項之前先問：這個 state 該不該待在 feature hook、child component、`SharedValue`、或 reducer 裡。
+
+### 10. Navigation feel → first paint 前不准 `await`
+
+Skeleton 只給**冷**啟動。資料明明在本機卻閃了一下 skeleton，那是 bug。
+
+**Budget**：點下去 → 第一幀就要有真的東西（標題、貼文），不是骨架。
+
+1. **同步讀快取。** MMKV 是同步的 — 在 `useState(() => …)` / `useReducer(…, init)` 裡直接讀。渲染形狀是 `data ?? <Skeleton/>`，不是 `loading ? <Skeleton/> : data`。
+2. **`useFocusEffect` 是 refresh trigger，不是 load trigger。** 一定要有冷卻或 key guard，而且是靜默刷新 — 不要清掉 state 再放一次骨架。發文後用 `invalidateFeed()` 讓下一次 focus 立刻重抓。
+3. **不要把 I/O 包進 `InteractionManager.runAfterInteractions`。** 那會連快取命中都等動畫跑完。要延後的是昂貴的 setState，不是 fetch。
+4. **不要為了兩個畫面之間的 state 加新的 top-level Context。** 用 MMKV hook 或 feature store。
+
+Checklist：
+
+- [ ] 快取命中 → 第一幀是真內容，不是骨架
+- [ ] 切 tab 回來 → 看不到重新載入
+- [ ] mount 到 first paint 之間零個 `await`
+- [ ] `status: 'cold'` 只在「這台裝置從來沒有快取過」時出現
+
+### 11. UI 字串一律 `useT()`。JSX 裡不准有裸英文或裸中文
+
+```tsx
+import { useT } from '@/libs/i18n';
+
+const t = useT();
+<ThemedText>{t('settings.title')}</ThemedText>
+```
+
+- **新的 key 先加到 `libs/i18n/locales/zh-Hant.json`。** rend 是台灣的 app，中文是 source of truth，英文是翻譯。`TranslationKey` 從 `typeof zhHant` 推出來，打錯字是 compile error，沒有 codegen。
+- Catalog 是**扁平的 dotted key**（`"feed.empty.title": "…"`），不是巢狀 — 這樣型別就只是 `keyof`。
+- `en.json` 缺 key 會 fallback 到 zh-Hant 並在 dev 模式警告，不會渲染出 raw key。
+- 不要翻譯品牌名（`rend`、`Threads`）。
+
+`ThemedButton label="發布"` 直接寫死中文一樣是 bug — 使用者的語言設定會失效。
+
+## Anti-patterns — 不要重蹈
+
+- **`color: '#FFFFFF'` 疊在 `backgroundColor: theme.accent` 上** → 淺色 accent 下看不見。用 `ThemedButton` 或 `readableTextOn()`。
+- **column parent 裡的按鈕給 `flex: 1`** → 撐滿整個高度。用 `fullWidth`。
+- **每個檔案自己刻 `PrimaryButton`** → padding / radius / 對比慢慢飄走。
+- **inline `<Text style={{ fontSize: 17 }}>`** → 脫離 Typography scale。
+- **`shadowColor: '#000'` 寫在十四個地方** → 用 `Shadow.subtle / .medium`。
+- **在 render path 上放 mock 陣列或 hash 出來的假數字** → 見 rule 8。
+- **對降溫引擎說謊** → `softenedBy` 說什麼就是什麼。
+- **畫面根部堆 20 個 `useState`** → 見 rule 9。
+- **scroll / 手勢每一 tick 都過 React state** → 見 `useGrindLock`，用 ref。
+- **`setLoading(true)` + `await` 在 mount** → 熱啟動會閃骨架。見 rule 10。
+- **無條件重抓的 `useFocusEffect`** → 切 tab 感覺很冷。
+- **在 app 或 api 裡重寫一份降溫／熱度邏輯** → 預覽跟實際存下來的會不一樣。用 `@repo/core`。
+
+## Workflow
+
+```bash
+bun install
+bun run check-types          # turbo → 每個 package 的 tsc --noEmit
+bun run test                 # turbo → core + api 的 bun test
+bun run dev                  # turbo → 全部 dev server
+
+# API
+cd apps/api
+cp .dev.vars.example .dev.vars   # 第一次
+bun run dev                      # wrangler dev，localhost:8787
+bun run seed                     # 灌一些本機貼文進去（dev 專用）
+
+# App（需要 native build，Expo Go 不行）
+cd apps/mobile
+cp .env.example .env.local
+bun run ios
+```
+
+`bunfig.toml` 把 linker 設成 `hoisted`。**不要拿掉** — Metro 和 Expo 的 autolinking 都假設扁平的 node_modules，isolated linker 會冒出一堆「找不到 module」但其實依賴都裝好了的錯誤。
+
+## Where to look when something feels off
+
+| Symptom | First place to check |
+|---------|---------------------|
+| 按鈕文字看不見 | `components/themed/contrast.ts`；確認有用 `ThemedButton` |
+| 按鈕在不同畫面大小不一 | caller 大概用了裸 `Pressable`，或用 `flex: 1` 而不是 `fullWidth` |
+| 換主題某個畫面沒反應 | 那裡寫死了 hex |
+| 熱啟動閃骨架 | 該用 MMKV 同步讀來 seed state。見 rule 10 |
+| 切 tab 又重跑一次載入 | `useFocusEffect` 少了冷卻 guard |
+| 滑動卡頓 | 數一下畫面根部有幾個 `useState`；scroll tick 有沒有進 React state |
+| 預覽的降溫結果跟發出去的不一樣 | 有人在 app 或 api 裡重寫了 `soften()` |
+| 發文一直 422 | `analyzeHeat` 判定是 `hot`。那是設計，不是 bug — 那顆按鈕本來就該是「算了啦」 |
+| 白天卻只看得到食物 | 伺服器在 `night_snack` 模式；檢查 `feedModeAt()` 和 worker 的時區 |
+
+## Gemini Flash
+
+`apps/api/src/ai/softener.ts` 是接口。`AI_GATEWAY_BASE_URL` + `GEMINI_API_KEY` + `GEMINI_MODEL` 三個都設好，降溫就會走 Cloudflare AI Gateway 打 Gemini Flash；少一個就用 `@repo/core` 的規則引擎。
+
+不管接哪一個，三件事不變：
+
+1. **模型只產出文字。** 熱度分數、change list、engine 標籤都是我們自己算的 — 不會讓模型自己說它的輸出有多平靜。
+2. **不合格的改寫直接丟掉。** 空的、超過長度、比規則版還熱，就退回規則版。Fallback 是設計，不是失敗。
+3. **`engine` 誠實回報實際用了哪一個。** 見 rule 8。
+
+要換成 AI 排序的話，`recommend()` 已經是純函式了，同樣的輸入輸出形狀中間塞模型就好 — 但先讀一次上面那條「互動數不是排序訊號」再決定。
