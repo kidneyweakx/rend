@@ -7,6 +7,7 @@ export const PREF_KEYS = {
   themeId: 'theme.id',
   themeMode: 'theme.mode',
   customAccent: 'theme.customAccent',
+  recentAccents: 'theme.recentAccents',
   tintIntensity: 'theme.tintIntensity',
   increaseContrast: 'theme.increaseContrast',
   language: 'i18n.language',
@@ -19,4 +20,5 @@ export const CACHE_KEYS = {
   feed: 'feed.page1.v1',
   draft: 'compose.draft.v1',
   draftCategory: 'compose.draft.category.v1',
+  draftTopics: 'compose.draft.topics.v1',
 } as const;

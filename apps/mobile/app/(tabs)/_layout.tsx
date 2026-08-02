@@ -35,6 +35,16 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="search"
+        options={{
+          title: t('tab.search'),
+          headerShown: false,
+          tabBarIcon: ({ color }) => (
+            <Ionicons name="search-outline" size={TabBar.iconSize} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="settings"
         options={{
           title: t('tab.settings'),

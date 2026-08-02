@@ -7,7 +7,7 @@
 import { SessionSchema, type Session } from '@repo/core';
 import { prefs, readJson, writeJson } from '../storage';
 import { PREF_KEYS } from '../storage/keys';
-import { apiRequest } from './client';
+import { apiRequest, setUnauthorizedHandler } from './client';
 
 export function readSessionSync(): Session | null {
   return readJson(prefs, PREF_KEYS.session, SessionSchema);
@@ -37,7 +37,16 @@ export async function ensureSession(): Promise<Session> {
   return inFlight;
 }
 
-/** Only for a token the server rejected — the next call creates a fresh account. */
+/**
+ * Discard a token the server rejected. The next `ensureSession()` creates a
+ * fresh account — the old one is unreachable either way, and an app that can
+ * never authenticate again is worse than one that starts over.
+ */
 export function clearSession(): void {
   prefs.remove(PREF_KEYS.session);
+  inFlight = null;
 }
+
+// Registered once, at import time, so any 401 from any endpoint drops the dead
+// token instead of leaving it in MMKV to fail every future request.
+setUnauthorizedHandler(clearSession);

@@ -3,6 +3,7 @@ import type { Session } from '@repo/core';
 import { Hono } from 'hono';
 import type { AppBindings } from '../env';
 import { notFound } from '../http';
+import { fediverseHandleFor } from './fediverse';
 import { issueToken, requireSession } from '../session';
 import { createUser, getUser } from '../storage/users';
 
@@ -15,7 +16,12 @@ export const sessionRoutes = new Hono<AppBindings>();
 sessionRoutes.post('/', async (c) => {
   const user = await createUser(c.env.REND_BUCKET, Date.now());
   const token = await issueToken(c.env.SESSION_SECRET, user.id);
-  const body: Session = { userId: user.id, handle: handleFor(user.id), token };
+  const body: Session = {
+    userId: user.id,
+    handle: handleFor(user.id),
+    token,
+    fediverseHandle: fediverseHandleFor(c.env, user.id),
+  };
   return c.json(body, 201);
 });
 
@@ -24,5 +30,10 @@ sessionRoutes.get('/', requireSession, async (c) => {
   const userId = c.var.userId;
   const user = await getUser(c.env.REND_BUCKET, userId);
   if (!user) throw notFound('This account no longer exists.');
-  return c.json({ userId, handle: handleFor(userId), createdAt: user.createdAt });
+  return c.json({
+    userId,
+    handle: handleFor(userId),
+    fediverseHandle: fediverseHandleFor(c.env, userId),
+    createdAt: user.createdAt,
+  });
 });

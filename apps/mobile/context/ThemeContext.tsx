@@ -116,6 +116,44 @@ const TINT_FACTOR: Record<TintIntensity, number> = {
   vivid: 1.3,
 };
 
+/**
+ * Swatches for the accent picker. Every one is muted enough to belong in this
+ * app, and several are pale on purpose — `readableTextOn()` has to keep button
+ * labels legible on them, and a picker that only offers safe dark colours would
+ * never exercise that.
+ */
+export const ACCENT_PRESETS = [
+  '#C89F7B',
+  '#D4A59A',
+  '#E0B589',
+  '#EFD9A6',
+  '#9BB98A',
+  '#A8C6A1',
+  '#8FB3D9',
+  '#A3C4D9',
+  '#B39BD0',
+  '#C7ABDD',
+  '#D99B9B',
+  '#8C8C8C',
+] as const;
+
+const MAX_RECENT_ACCENTS = 6;
+
+function readRecentAccents(): string[] {
+  const raw = readString(prefs, PREF_KEYS.recentAccents);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((value): value is string => typeof value === 'string' && isValidHex(value))
+      .map((value) => value.toUpperCase())
+      .slice(0, MAX_RECENT_ACCENTS);
+  } catch {
+    return [];
+  }
+}
+
 function isThemeId(value: string | null): value is ThemeId {
   return value !== null && (THEME_IDS as readonly string[]).includes(value);
 }
@@ -185,6 +223,8 @@ interface ThemeContextValue {
   tintIntensity: TintIntensity;
   increaseContrast: boolean;
   customAccent: string | null;
+  /** Most-recent-first, capped at six. Empty until someone picks a custom colour. */
+  recentAccents: string[];
   setTheme: (id: ThemeId) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setCustomAccent: (hex: string | null) => void;
@@ -218,6 +258,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [increaseContrast, setIncreaseContrastState] = useState<boolean>(() =>
     readBoolean(prefs, PREF_KEYS.increaseContrast, false)
   );
+  const [recentAccents, setRecentAccents] = useState<string[]>(readRecentAccents);
 
   const isDark = themeMode === 'auto' ? systemScheme === 'dark' : themeMode === 'dark';
 
@@ -232,9 +273,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setCustomAccent = useCallback((hex: string | null) => {
-    const next = hex && isValidHex(hex) ? hex : null;
+    const next = hex && isValidHex(hex) ? hex.toUpperCase() : null;
     setCustomAccentState(next);
     writeString(prefs, PREF_KEYS.customAccent, next);
+
+    // Clearing the override is not a colour choice, so it does not join the
+    // recents — otherwise "reset" would keep re-adding whatever was last picked.
+    if (!next) return;
+    setRecentAccents((current) => {
+      const merged = [next, ...current.filter((hex) => hex !== next)].slice(
+        0,
+        MAX_RECENT_ACCENTS
+      );
+      writeString(prefs, PREF_KEYS.recentAccents, JSON.stringify(merged));
+      return merged;
+    });
   }, []);
 
   const setTintIntensity = useCallback((intensity: TintIntensity) => {
@@ -261,6 +314,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       tintIntensity,
       increaseContrast,
       customAccent,
+      recentAccents,
       setTheme,
       setThemeMode,
       setCustomAccent,
@@ -276,6 +330,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       tintIntensity,
       increaseContrast,
       customAccent,
+      recentAccents,
       setTheme,
       setThemeMode,
       setCustomAccent,

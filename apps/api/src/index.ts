@@ -1,12 +1,16 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
-import type { AppBindings } from './env';
+import type { AppBindings, Env } from './env';
+import { runIngest } from './fediverse/bootstrap';
 import { ApiError, errorBody } from './http';
+import { fediverseRoutes } from './routes/fediverse';
 import { feedRoutes } from './routes/feed';
 import { postRoutes } from './routes/posts';
+import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
 import { softenRoutes } from './routes/soften';
+import { topicRoutes } from './routes/topics';
 
 const app = new Hono<AppBindings>();
 
@@ -20,7 +24,13 @@ app.get('/health', (c) => c.json({ ok: true }));
 app.route('/v1/session', sessionRoutes);
 app.route('/v1/posts', postRoutes);
 app.route('/v1/feed', feedRoutes);
+app.route('/v1/topics', topicRoutes);
+app.route('/v1/search', searchRoutes);
 app.route('/v1/soften', softenRoutes);
+
+// Server-to-server. Mounted at the root because WebFinger's path is fixed by
+// spec, and authenticated by HTTP Signature rather than by session token.
+app.route('/', fediverseRoutes);
 
 app.notFound((c) => c.json(errorBody('not_found', 'No route here.'), 404));
 
@@ -32,4 +42,24 @@ app.onError((error, c) => {
   return c.json(errorBody('internal', 'Something broke on our side.'), 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+
+  /**
+   * Cron. Pulls a round of public fediverse posts so a new instance has a feed
+   * before it has users. No-op unless `FEDIVERSE_TAG_SOURCES` is configured.
+   */
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      runIngest(env).then((summary) => {
+        // Logged rather than swallowed: a run that imported nothing because every
+        // source 404'd should not look the same as a quiet one.
+        console.log(
+          `fediverse ingest: imported ${summary.imported} from ${summary.sources} source(s)` +
+            `, skipped ${JSON.stringify(summary.skipped)}` +
+            (summary.failures.length ? `, failures: ${summary.failures.join('; ')}` : '')
+        );
+      })
+    );
+  },
+} satisfies ExportedHandler<Env>;

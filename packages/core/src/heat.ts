@@ -155,6 +155,25 @@ export function analyzeHeat(input: string): HeatReport {
   return { score: clamped, level: levelFor(clamped), signals };
 }
 
+/**
+ * The kinds that mean "this is a fight with a person", as opposed to being rude
+ * about a restaurant. Exclamation marks and absolutes are noise; these three are
+ * the thing 宵夜模式 exists to keep out.
+ */
+export const FIGHT_SIGNAL_KINDS: readonly HeatSignalKind[] = ['politics', 'gender', 'guilt'];
+
+/**
+ * True when a draft carries fight vocabulary at any strength.
+ *
+ * Distinct from `level === 'hot'`: a single political term scores 0.48 and is
+ * only `warm`, which is deliberately publishable in the daytime. During night
+ * snack hours it is not, and the declared category cannot be trusted to reflect
+ * it — a client can label anything `food_treaty`.
+ */
+export function hasFightSignal(report: HeatReport): boolean {
+  return report.signals.some((signal) => FIGHT_SIGNAL_KINDS.includes(signal.kind));
+}
+
 export interface VisualDamping {
   /** Multiplier for the post body opacity — hot posts literally fade. */
   opacity: number;

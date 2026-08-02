@@ -16,8 +16,8 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package，turborep
 
 | Path | Purpose |
 |------|---------|
-| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
-| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口 |
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub |
 | `apps/mobile/` | Expo Router App |
 | `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
 | `apps/mobile/context/ThemeContext.tsx` | 顏色的唯一來源 |
@@ -37,6 +37,24 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package，turborep
 4. **防捲機制**（`packages/core/grind.ts`）— 連續滑 15 分鐘出現水豚。累加器放在 ref，只有「鎖住了沒」是 React state。
 
 還有一條寫在 `src/rank/recommend.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看「軟度」和「新鮮度」，剩下的是分類與作者的輪替。
+
+### 話題（`packages/core/topics.ts`）
+
+Threads 的 topic，反過來做：
+
+- **標籤也要過降溫器，而且門檻是零容忍。** 貼文可以「有點熱」然後被軟化；標籤是一整串對話的永久名字，沒有軟化版本。所以 `analyzeHeat` 只要抓到**任何**訊號就退回 —— `#垃圾` 當句子連 warm 都不到，當房間名字還是不行。
+- **話題目錄按軟度排，不按數量。** `GET /v1/topics` 是「最軟的話題」，越吵的話題排越後面。這是 trending list 的相反，不是它的變體。不要加「熱門話題」。
+- 話題就是 ActivityPub 的 hashtag，federate 出去原樣不動。
+
+### 搜尋（`apps/api/src/routes/search.ts`）
+
+R2 沒有全文索引，我們也不假裝有：
+
+- 話題搜尋是**完整**的（一次 `list`）。
+- 貼文搜尋只掃**最近 `SEARCH_SCAN_LIMIT` 則**，因為比對文字要開物件。回應會回報 `scanned` 和 `scanTruncated`，畫面就照實說「只找了最近 N 則」。
+- 比對同時吃「降溫後」和「原文」—— 你搜自己打過的字，應該要找得到自己那篇，即使系統改寫過。
+
+**安靜地截斷結果，然後讓畫面看起來像搜了全部，就是假資料。**
 
 ## Mandatory rules — read before writing UI code
 
@@ -255,6 +273,35 @@ bun run ios
 | 預覽的降溫結果跟發出去的不一樣 | 有人在 app 或 api 裡重寫了 `soften()` |
 | 發文一直 422 | `analyzeHeat` 判定是 `hot`。那是設計，不是 bug — 那顆按鈕本來就該是「算了啦」 |
 | 白天卻只看得到食物 | 伺服器在 `night_snack` 模式；檢查 `feedModeAt()` 和 worker 的時區 |
+| 標籤一直被退回 | `checkTopic` 是零容忍，`analyzeHeat` 抓到任何訊號就退。那是設計 |
+| 搜尋找不到明明存在的舊貼文 | 只掃最近 `SEARCH_SCAN_LIMIT` 則；`scanTruncated` 會是 true，畫面要照實說 |
+| 別的站台追蹤不到 | `FEDIVERSE_DOMAIN` 沒設 → 所有 AP 路由 404。設了就要跟真實對外主機名一致 |
+| inbox 一直 401 | 簽章驗證失敗。`verifySignature` 要求同時涵蓋 `(request-target)`、`digest`、`date`，而且 keyId 必須跟 actor 同 origin |
+| 讀取舊貼文時某個欄位是 undefined | R2 存的是當時的形狀。在 `storage/posts.ts` 的 `hydrate()` 補預設值，不要在使用端加 `??` |
+
+## 聯邦宇宙（`apps/api/src/fediverse/`）
+
+rend 是一個 ActivityPub 伺服器。兩個方向：
+
+**出去** —— WebFinger + Person actor + inbox/outbox + HTTP Signature。Mastodon 或有開聯邦的 Threads 帳號可以直接追蹤 `@u8d9b9551@你的網域`，發文會簽章推送到每個 follower 的 inbox。
+
+**進來** —— cron 從設定好的 hashtag 來源拉公開貼文，讓新站台第一天就有東西可以滑。
+
+`FEDIVERSE_DOMAIN` 沒設的話**整組關掉**（所有 AP 路由 404、cron 什麼都不做）。這是故意的：actor 文件裡的每個 id 都帶主機名，用錯的主機名發出去，別的伺服器會抓走、快取，然後再也連不上。
+
+### 匯入別人的貼文，規則比自己發文更嚴
+
+這是全站唯一一個「我們發布不是自己收到的文字」的地方，所以：
+
+1. **熱的貼文直接不收。** rend 不會把一場架降溫之後轉貼；是不接。只有 calm 和 warm 進得來，warm 走跟本地貼文一樣的降溫器。
+2. **原文一定留著，而且一定連得回去。** `originalText` 存原封不動的文字，`remote.url` 指向正本，卡片一定要渲染 `<RemoteAttribution>`。把別人的句子改寫完再把真的那句藏起來，就是替人捏造發言。
+3. **分類由 operator 在設定裡宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_TAG_SOURCES` 裡寫了。
+4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— rend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
+5. 收到 `Delete` 就真的刪掉。
+
+### 出去的時候送的是降溫後的版本
+
+`noteActivity` 送 `post.text`，不送 `originalText`。作者是請 rend 發降溫後的版本，把降溫前的草稿 federate 出去等於推翻他的選擇。
 
 ## Gemini Flash
 

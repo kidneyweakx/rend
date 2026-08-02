@@ -15,11 +15,30 @@
     }
   ],
 
+  // Pulls a round of public fediverse posts every 15 minutes. Harmless when
+  // FEDIVERSE_TAG_SOURCES is unset — the handler returns immediately.
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+
   "vars": {
     // Set to the Gemini Flash model id you want the softener to call. Only used
     // once AI_GATEWAY_BASE_URL and GEMINI_API_KEY are also present — until then
     // the deterministic rule softener in @repo/core handles every request.
-    "GEMINI_MODEL": "gemini-flash-latest"
+    "GEMINI_MODEL": "gemini-flash-latest",
+
+    // The public hostname this instance federates as. Leave empty and every
+    // ActivityPub route 404s and the ingest cron does nothing — federation is
+    // all-or-nothing, because an actor served under the wrong host is something
+    // other servers will fetch and cache.
+    "FEDIVERSE_DOMAIN": "",
+
+    // Hashtag timelines to pull public posts from, so a new instance has a feed
+    // before it has users. The operator declares the rend category per source;
+    // nothing infers one from the content.
+    //
+    // "FEDIVERSE_TAG_SOURCES": "[{\"host\":\"mastodon.social\",\"tag\":\"caturday\",\"category\":\"cat_calories\"}]"
+    "FEDIVERSE_TAG_SOURCES": ""
   }
 
   // Secrets — never in this file:

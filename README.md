@@ -10,6 +10,8 @@ Threads 的反面。一個刻意做得很難吵架的社群 App：
 - **宵夜模式。** 台北時間 23:00–04:00，全站只剩食物，嚴肅話題明天再說。
 - **防捲機制。** 連續滑 15 分鐘，畫面變成滿版水豚：「你已經看夠多和平訊息了，現在去喝杯水或伸展一下。」
 - **推薦不看互動數。** 排序只有「軟度」和「新鮮度」，加上分類與作者輪替。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西。
+- **話題不是熱門榜。** 有 `#標籤`，但目錄叫「最軟的話題」，按平靜程度排 —— 越吵的話題排越後面。標籤本身也要過降溫器，而且零容忍：`#認知作戰` 根本建不起來。
+- **聯邦宇宙。** rend 是一個 ActivityPub 伺服器。Mastodon、有開聯邦的 Threads 都可以直接追蹤你；cron 也會從設定好的 hashtag 拉公開貼文進來，所以新站台第一天就有東西可以滑。
 
 產品構想在 [`spec.md`](./spec.md)，工程規則在 [`CLAUDE.md`](./CLAUDE.md)。
 
@@ -75,9 +77,15 @@ bun run test
 | `GET` | `/v1/posts/:id` | 單篇 |
 | `DELETE` | `/v1/posts/:id` | 刪自己的 |
 | `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
+| `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
+| `GET` | `/v1/topics` | 話題目錄，按軟度排 |
+| `GET` | `/v1/topics/:topic` | 單一話題的貼文 |
+| `GET` | `/v1/search?q=` | 找貼文和話題 |
 | `POST` | `/v1/soften` | 預覽伺服器會存成什麼樣 |
 
 驗證用 `Authorization: Bearer <token>`。Token 是 HMAC 簽的 user id，帳號就是裝置 — 沒有 email、沒有密碼、沒有找回。
+
+搜尋會誠實回報範圍：話題搜尋是完整的（一次 `list`），貼文搜尋只掃最近 150 則（比對文字要開物件），回應帶 `scanned` 和 `scanTruncated`，畫面照實顯示「只找了最近 N 則」。
 
 ### R2 裡長什麼樣
 

@@ -1,13 +1,25 @@
-import { CreatePostInputSchema, ReactInputSchema, isNightSnackTime } from '@repo/core';
+import {
+  CreatePostInputSchema,
+  ReactInputSchema,
+  analyzeHeat,
+  checkTopics,
+  extractTopics,
+  hasFightSignal,
+  isNightSnackTime,
+} from '@repo/core';
 import { Hono } from 'hono';
 import { softenerFor } from '../ai/softener';
 import type { AppBindings } from '../env';
+import { deleteActivity, noteActivity } from '../fediverse/actor';
+import { fediverseConfig } from '../fediverse/config';
+import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http';
 import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import { createPostId, deletePost, getPost, putPost } from '../storage/posts';
 import type { StoredPost } from '../storage/posts';
 import { deleteReactionsFor, readReactions, setReaction } from '../storage/reactions';
+import { linkTopics, unlinkTopics } from '../storage/topics';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
@@ -26,8 +38,18 @@ postRoutes.post('/', validate('json', CreatePostInputSchema), async (c) => {
   const input = c.req.valid('json');
   const now = new Date();
 
-  if (isNightSnackTime(now) && input.category !== 'food_treaty') {
-    throw nightSnackOnly('現在是宵夜時間，只收食物的貼文。認真的話題明天再說。');
+  if (isNightSnackTime(now)) {
+    if (input.category !== 'food_treaty') {
+      throw nightSnackOnly('現在是宵夜時間，只收食物的貼文。認真的話題明天再說。');
+    }
+    // The category is a claim the client makes about its own post, so it cannot
+    // be the whole check: `{"text":"塔綠班","category":"food_treaty"}` is warm,
+    // not hot, and would otherwise land in the food-only feed. Look at what the
+    // post actually says — before softening, since softening rewrites the very
+    // words being looked for.
+    if (hasFightSignal(analyzeHeat(input.text))) {
+      throw nightSnackOnly('宵夜時間不聊這種的。明天早上再說。');
+    }
   }
 
   const result = await softenerFor(c.env).soften(input.text);
@@ -36,6 +58,12 @@ postRoutes.post('/', validate('json', CreatePostInputSchema), async (c) => {
   if (result.heat.level === 'hot') {
     throw tooHot('這篇太容易吵起來了，按「算了啦」吧。');
   }
+
+  // Tags are validated again here — the composer already did it, but a tag is a
+  // permanent label and the client is not the authority on what is calm.
+  // Anything the author only wrote inline as `#tag` counts too.
+  const requested = [...input.topics, ...extractTopics(input.text)];
+  const { topics } = checkTopics(requested);
 
   const createdAt = now.getTime();
   const changed = result.changes.length > 0;
@@ -48,9 +76,26 @@ postRoutes.post('/', validate('json', CreatePostInputSchema), async (c) => {
     softenedBy: changed ? result.engine : 'none',
     category: input.category,
     createdAt,
+    topics,
+    remote: null,
   };
 
   await putPost(c.env.REND_BUCKET, post);
+  await linkTopics(c.env.REND_BUCKET, post.id, topics, {
+    heat: post.heat.score,
+    category: post.category,
+    createdAt,
+  });
+
+  // Federate after responding. A Mastodon inbox that takes four seconds must not
+  // make posting take four seconds.
+  const config = fediverseConfig(c.env);
+  if (config) {
+    c.executionCtx.waitUntil(
+      deliverToFollowers(c.env.REND_BUCKET, config, post.authorId, noteActivity(config, post))
+    );
+  }
+
   return c.json(toWirePost(post), 201);
 });
 
@@ -73,8 +118,22 @@ postRoutes.delete('/:id', async (c) => {
   if (!post) throw notFound('這篇貼文已經飄走了。');
   if (post.authorId !== c.var.userId) throw forbidden('只能刪自己的貼文。');
 
-  await deletePost(c.env.REND_BUCKET, id);
+  // Satellite records first, body last. If cleanup fails halfway the post is
+  // still there, so retrying the delete finds it and picks up where it stopped —
+  // deleting the body first would 404 the retry and orphan the leftovers.
   await deleteReactionsFor(c.env.REND_BUCKET, id);
+  await unlinkTopics(c.env.REND_BUCKET, id, post.topics);
+  await deletePost(c.env.REND_BUCKET, id);
+
+  // Tell the servers that received it. A delete that only happens locally leaves
+  // the post live on every instance that copied it.
+  const config = fediverseConfig(c.env);
+  if (config && !post.remote) {
+    c.executionCtx.waitUntil(
+      deliverToFollowers(c.env.REND_BUCKET, config, post.authorId, deleteActivity(config, post))
+    );
+  }
+
   return c.body(null, 204);
 });
 

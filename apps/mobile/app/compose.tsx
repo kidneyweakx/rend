@@ -31,13 +31,19 @@ import { Radius, Spacing, Typography, bottomPad } from '../constants/DesignSyste
 import { useTheme } from '../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../libs/api/client';
 import { createPost, softenDraft } from '../libs/api/rend';
+import { readFeedSync } from '../libs/feed/feed-cache';
 import { invalidateFeed } from '../libs/feed/use-feed';
 import { useT, type TranslationKey } from '../libs/i18n';
-import { cache, readString, writeString } from '../libs/storage';
+import { cache, readJson, readString, writeJson, writeString } from '../libs/storage';
 import { CACHE_KEYS } from '../libs/storage/keys';
+import * as v from 'valibot';
+import { TopicInput } from '../components/compose/TopicInput';
 
 /** How long after the last keystroke we ask the server for a better rewrite. */
 const SERVER_SOFTEN_DEBOUNCE_MS = 450;
+
+/** A stored draft from an older build could be anything; validate it back in. */
+const DraftTopicsSchema = v.array(v.string());
 
 export default function ComposeScreen() {
   const t = useT();
@@ -57,12 +63,24 @@ export default function ComposeScreen() {
       ? stored
       : 'soft_daily';
   });
+  const [topics, setTopics] = useState<string[]>(
+    () => readJson(cache, CACHE_KEYS.draftTopics, DraftTopicsSchema) ?? []
+  );
   const [serverResult, setServerResult] = useState<SoftenResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<ApiErrorCode | null>(null);
   const [celebrating, setCelebrating] = useState(false);
 
-  const nightSnack = isNightSnackTime(new Date());
+  // The server decides when night mode starts, so prefer its answer from the
+  // last feed response. The device clock is only a fallback for a cold start
+  // that has never talked to the API — a skewed clock must not silently block
+  // valid daytime posts, and the server enforces the real rule regardless.
+  const [nightSnack] = useState(() => {
+    const cached = readFeedSync();
+    return cached && !cached.isStale
+      ? cached.response.mode === 'night_snack'
+      : isNightSnackTime(new Date());
+  });
   const allowed = allowedCategoriesAt(nightSnack);
 
   // The same function the API runs. Rendering it on every keystroke is what
@@ -86,6 +104,10 @@ export default function ComposeScreen() {
   useEffect(() => {
     writeString(cache, CACHE_KEYS.draftCategory, category);
   }, [category]);
+
+  useEffect(() => {
+    writeJson(cache, CACHE_KEYS.draftTopics, topics);
+  }, [topics]);
 
   const inFlight = useRef<AbortController | null>(null);
 
@@ -122,8 +144,9 @@ export default function ComposeScreen() {
     setError(null);
 
     try {
-      await createPost({ text: draft, category, keepOriginal: true });
+      await createPost({ text: draft, category, keepOriginal: true, topics });
       writeString(cache, CACHE_KEYS.draft, null);
+      setTopics([]);
       invalidateFeed();
       router.back();
     } catch (caught) {
@@ -200,6 +223,8 @@ export default function ComposeScreen() {
             {t('compose.hint.warm')}
           </ThemedText>
         ) : null}
+
+        <TopicInput topics={topics} onChange={setTopics} />
 
         <View style={styles.categoryBlock}>
           <ThemedText variant="titleSmall" tone="secondary">

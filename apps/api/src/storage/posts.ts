@@ -1,4 +1,4 @@
-import type { HeatReport, PostCategory } from '@repo/core';
+import type { HeatReport, PostCategory, RemoteOrigin } from '@repo/core';
 import { isPostCategory } from '@repo/core';
 import { POSTS_PREFIX, newPostId, postIdFromKey, postKey } from './keys';
 
@@ -8,13 +8,21 @@ export interface StoredPost {
   authorId: string;
   /** Already cooled — this is what the feed renders. */
   text: string;
-  /** What the author typed, when they let us keep it. */
+  /**
+   * What the author typed, when they let us keep it.
+   *
+   * Never null on a federated post whose text we changed: we cooled somebody
+   * else's words, so the real ones have to stay one tap away.
+   */
   originalText: string | null;
   category: PostCategory;
   /** Heat of `text`, i.e. what is left after softening. */
   heat: HeatReport;
   softenedBy: 'none' | 'rules' | 'gemini-flash';
   createdAt: number;
+  topics: string[];
+  /** Set when the post arrived over ActivityPub rather than from this app. */
+  remote?: RemoteOrigin | null;
 }
 
 /**
@@ -68,10 +76,28 @@ export async function putPost(bucket: R2Bucket, post: StoredPost): Promise<void>
   });
 }
 
+/**
+ * Fill in fields that objects written by an older build do not have.
+ *
+ * R2 holds whatever shape was current when a post was written, so a bare
+ * `as StoredPost` is a lie the moment the type gains a field — `post.topics`
+ * would be `undefined` and `post.topics.some(...)` would throw at runtime while
+ * typechecking clean. Normalising here means the rest of the codebase can trust
+ * the type, and this is the only place that has to know about old shapes.
+ */
+function hydrate(raw: unknown): StoredPost {
+  const stored = raw as StoredPost;
+  return {
+    ...stored,
+    topics: Array.isArray(stored.topics) ? stored.topics : [],
+    remote: stored.remote ?? null,
+  };
+}
+
 export async function getPost(bucket: R2Bucket, postId: string): Promise<StoredPost | null> {
   const object = await bucket.get(postKey(postId));
   if (!object) return null;
-  return (await object.json()) as StoredPost;
+  return hydrate(await object.json());
 }
 
 export async function getPosts(bucket: R2Bucket, ids: readonly string[]): Promise<StoredPost[]> {

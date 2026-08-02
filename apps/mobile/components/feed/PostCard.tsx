@@ -8,6 +8,8 @@ import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedSurface, ThemedText } from '../themed';
 import { ReactionBar } from './ReactionBar';
+import { RemoteAttribution } from './RemoteAttribution';
+import { TopicChips } from './TopicChips';
 
 interface PostCardProps {
   post: Post;
@@ -71,6 +73,10 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged }: PostCardProp
           </ThemedText>
         </View>
       ) : null}
+
+      <TopicChips topics={post.topics} />
+
+      {post.remote ? <RemoteAttribution remote={post.remote} /> : null}
 
       <View style={styles.footer}>
         <View style={styles.badges}>

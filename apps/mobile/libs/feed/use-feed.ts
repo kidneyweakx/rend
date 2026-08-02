@@ -29,7 +29,7 @@ type FeedAction =
   | { type: 'refresh_start' }
   | { type: 'more_start' }
   | { type: 'page_loaded'; posts: Post[]; mode: FeedMode; cursor: string | null; at: number }
-  | { type: 'more_loaded'; posts: Post[]; cursor: string | null }
+  | { type: 'more_loaded'; posts: Post[]; cursor: string | null; mode: FeedMode }
   | { type: 'failed'; error: ApiErrorCode }
   | { type: 'post_changed'; post: Post }
   | { type: 'post_removed'; id: string }
@@ -83,6 +83,19 @@ function reducer(state: FeedState, action: FeedAction): FeedState {
       };
 
     case 'more_loaded': {
+      // Crossing 23:00 mid-scroll changes what the server will serve. Appending
+      // food-only posts under a feed of daytime ones — and keeping the old
+      // banner — would misrepresent both, so a mode change replaces the page.
+      if (action.mode !== state.mode) {
+        return {
+          ...state,
+          posts: action.posts,
+          mode: action.mode,
+          nextCursor: action.cursor,
+          loadingMore: false,
+        };
+      }
+
       const known = new Set(state.posts.map((post) => post.id));
       return {
         ...state,
@@ -144,14 +157,25 @@ export function useFeed() {
   // Refs, not state: these change on every request and nothing renders them.
   const lastLoadedAt = useRef(state.generatedAt);
   const inFlight = useRef<AbortController | null>(null);
+  const pageInFlight = useRef<AbortController | null>(null);
+
+  /**
+   * Bumped by every refresh. A pagination response carrying an older generation
+   * belonged to a feed that has since been replaced, so appending it would splice
+   * stale posts into a fresh page and roll the cursor backwards.
+   */
+  const generation = useRef(0);
 
   const refresh = useCallback(async (force = false) => {
     const stale = lastLoadedAt.current < invalidatedAt;
     if (!force && !stale && Date.now() - lastLoadedAt.current < REFRESH_COOLDOWN_MS) return;
 
     inFlight.current?.abort();
+    // A page that is still arriving belongs to the feed we are about to discard.
+    pageInFlight.current?.abort();
     const controller = new AbortController();
     inFlight.current = controller;
+    generation.current += 1;
 
     dispatch({ type: 'refresh_start' });
     try {
@@ -181,29 +205,64 @@ export function useFeed() {
     latest.current = state;
   }, [state]);
 
+  // `loadingMore` lands a render later than this fires, so a fast scroll can
+  // call loadMore twice before the flag is visible. The ref closes that window.
+  const paging = useRef(false);
+
   const loadMore = useCallback(async () => {
-    const { nextCursor: cursor, loadingMore: busy, posts: ids } = latest.current;
-    if (!cursor || busy) return;
+    const { nextCursor: cursor, posts: ids } = latest.current;
+    if (!cursor || paging.current) return;
+
+    paging.current = true;
+    const mine = generation.current;
+    const controller = new AbortController();
+    pageInFlight.current = controller;
 
     dispatch({ type: 'more_start' });
     try {
       const response = await fetchFeed({
         cursor,
         exclude: ids.map((post) => post.id),
+        signal: controller.signal,
       });
-      dispatch({ type: 'more_loaded', posts: response.posts, cursor: response.nextCursor });
+      if (controller.signal.aborted || mine !== generation.current) return;
+
+      dispatch({
+        type: 'more_loaded',
+        posts: response.posts,
+        cursor: response.nextCursor,
+        mode: response.mode,
+      });
     } catch (error) {
+      if (controller.signal.aborted || mine !== generation.current) return;
       dispatch({ type: 'failed', error: errorCodeOf(error) });
+    } finally {
+      paging.current = false;
     }
   }, []);
 
   useEffect(() => {
     void refresh(state.status === 'cold');
-    return () => inFlight.current?.abort();
+    return () => {
+      inFlight.current?.abort();
+      pageInFlight.current?.abort();
+    };
     // Mount only — `refresh` is stable and re-running this on every status change
     // would refetch the moment the first page lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * A page can come back empty while `nextCursor` says there is more — night
+   * mode filters most of a window out. That is not an empty feed, so keep
+   * walking rather than letting the screen claim nobody has posted.
+   */
+  useEffect(() => {
+    if (state.status !== 'ready') return;
+    if (state.posts.length > 0 || state.nextCursor === null) return;
+    if (state.refreshing || state.loadingMore) return;
+    void loadMore();
+  }, [state.status, state.posts.length, state.nextCursor, state.refreshing, state.loadingMore, loadMore]);
 
   const applyPost = useCallback((post: Post) => dispatch({ type: 'post_changed', post }), []);
   const removePost = useCallback((id: string) => dispatch({ type: 'post_removed', id }), []);

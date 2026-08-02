@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { HOT_THRESHOLD, WARM_THRESHOLD, analyzeHeat, visualDamping } from '../src/heat';
+import {
+  HOT_THRESHOLD,
+  WARM_THRESHOLD,
+  analyzeHeat,
+  hasFightSignal,
+  visualDamping,
+} from '../src/heat';
 
 describe('analyzeHeat', () => {
   test('a calm post scores zero and carries no signals', () => {
@@ -67,6 +73,28 @@ describe('analyzeHeat', () => {
 
   test('innocent words containing a term fragment are not flagged', () => {
     expect(analyzeHeat('去超商買個東西超過五百塊').signals).toEqual([]);
+  });
+});
+
+describe('hasFightSignal', () => {
+  test('is true for the three kinds that mean a fight with a person', () => {
+    expect(hasFightSignal(analyzeHeat('這是認知作戰吧'))).toBe(true);
+    expect(hasFightSignal(analyzeHeat('男人都這樣'))).toBe(true);
+    expect(hasFightSignal(analyzeHeat('你要是真的在乎我就不會這樣'))).toBe(true);
+  });
+
+  test('fires well below the hot threshold — one term is enough', () => {
+    const report = analyzeHeat('這是認知作戰吧');
+    expect(report.level).toBe('warm');
+    expect(hasFightSignal(report)).toBe(true);
+  });
+
+  test('is false for rudeness that is not aimed at anyone', () => {
+    expect(hasFightSignal(analyzeHeat('這家店超難吃！！！'))).toBe(false);
+  });
+
+  test('is false for a calm post', () => {
+    expect(hasFightSignal(analyzeHeat('便當裡的茄子今天很軟爛'))).toBe(false);
   });
 });
 

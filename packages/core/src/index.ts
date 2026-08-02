@@ -7,3 +7,4 @@ export * from './night';
 export * from './reactions';
 export * from './schemas';
 export * from './soften';
+export * from './topics';

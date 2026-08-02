@@ -1,5 +1,5 @@
 import { REACTION_EMOJI, REACTION_KINDS, type Post, type ReactionKind } from '@repo/core';
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Motion, Radius, Spacing, Typography } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
@@ -23,29 +23,33 @@ interface ReactionBarProps {
 function ReactionBarComponent({ post, onChanged }: ReactionBarProps) {
   const t = useT();
   const { theme } = useTheme();
-  // Optimistic: the user's own tap shows immediately and is replaced by the
-  // server's counts a moment later. If the write fails we snap back.
-  const [pending, setPending] = useState<{ kind: ReactionKind | null; post: Post } | null>(null);
 
-  const shown = pending?.post ?? post;
+  // Only the caller's own selection is optimistic. Their tap is a fact we
+  // already know; the *counts* are not, and a number invented before the write
+  // lands is a fabricated statistic (rule 8). Counts move only when the server
+  // says so — which is a beat later, and fine, because nothing here is a race.
+  const [pendingKind, setPendingKind] = useState<ReactionKind | null | undefined>(undefined);
+  // Taps are serialised: two overlapping PUTs can complete out of order and
+  // leave the row showing the earlier intent.
+  const inFlight = useRef(false);
+
+  const selected = pendingKind === undefined ? post.viewerReaction : pendingKind;
 
   const react = async (kind: ReactionKind) => {
-    const next = shown.viewerReaction === kind ? null : kind;
+    if (inFlight.current) return;
+
+    const next = selected === kind ? null : kind;
     hapticsBridge.selection();
-
-    const counts = { ...shown.reactions };
-    if (shown.viewerReaction) counts[shown.viewerReaction] = Math.max(0, counts[shown.viewerReaction] - 1);
-    if (next) counts[next] += 1;
-
-    const optimistic: Post = { ...shown, reactions: counts, viewerReaction: next };
-    setPending({ kind: next, post: optimistic });
+    setPendingKind(next);
+    inFlight.current = true;
 
     try {
       onChanged(await reactToPost(post.id, next));
     } catch {
-      // Leave the real post untouched — the row snaps back to the server truth.
+      // The write did not happen, so neither did the selection.
+      setPendingKind(undefined);
     } finally {
-      setPending(null);
+      inFlight.current = false;
     }
   };
 
@@ -56,8 +60,8 @@ function ReactionBarComponent({ post, onChanged }: ReactionBarProps) {
           key={kind}
           emoji={REACTION_EMOJI[kind]}
           label={t(`reaction.${kind}`)}
-          count={shown.reactions[kind]}
-          active={shown.viewerReaction === kind}
+          count={post.reactions[kind]}
+          active={selected === kind}
           activeColor={theme.accentSoft}
           borderColor={theme.glassBorder}
           onPress={() => void react(kind)}

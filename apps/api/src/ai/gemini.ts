@@ -51,7 +51,12 @@ export async function geminiRewrite({
       systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
       contents: [{ role: 'user', parts: [{ text }] }],
       generationConfig: {
-        temperature: 0.2,
+        // Zero, not "low": the compose screen previews this exact call and then
+        // publishing makes it again. Any sampling at all means the preview and
+        // the stored post can differ. Even at 0 a model is not a guarantee, which
+        // is why the app treats the server's response as authoritative rather
+        // than assuming its local preview already matched.
+        temperature: 0,
         maxOutputTokens: 512,
         responseMimeType: 'text/plain',
       },

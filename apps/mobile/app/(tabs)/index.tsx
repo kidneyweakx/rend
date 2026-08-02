@@ -46,14 +46,20 @@ export default function FeedScreen() {
 
   // `status === 'cold'` is the only path to a skeleton — it means nothing has
   // ever been cached on this device. A warm start renders posts on frame 1.
+  //
+  // An empty page with a cursor still to follow is *not* an empty feed: night
+  // mode filters most of a window out, and `useFeed` is already walking to the
+  // next one. Saying "nobody has posted" there would be a claim we cannot make.
   const body =
     state.status === 'cold' ? (
       <FeedLoading />
     ) : state.status === 'error' ? (
       <FeedError code={state.error ?? 'unknown'} onRetry={() => void refresh(true)} />
-    ) : state.posts.length === 0 ? (
+    ) : state.posts.length > 0 ? null : state.nextCursor !== null ? (
+      <FeedLoading />
+    ) : (
       <FeedEmpty onCompose={openCompose} />
-    ) : null;
+    );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background.primary, paddingTop: insets.top }]}>

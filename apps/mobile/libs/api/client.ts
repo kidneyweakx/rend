@@ -51,6 +51,17 @@ export interface RequestOptions<TSchema extends v.GenericSchema> {
   signal?: AbortSignal;
 }
 
+/**
+ * Called when the server rejects a token this device believed was good — after
+ * a secret rotation, say. Wired up in `libs/api/session.ts`; `client.ts` cannot
+ * import it directly without a cycle.
+ */
+let onUnauthorized: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: () => void): void {
+  onUnauthorized = handler;
+}
+
 export async function apiRequest<TSchema extends v.GenericSchema>(
   path: string,
   { method = 'GET', body, token, schema, signal }: RequestOptions<TSchema> = {}
@@ -76,7 +87,14 @@ export async function apiRequest<TSchema extends v.GenericSchema>(
     const parsed = v.safeParse(ErrorResponseSchema, await response.json().catch(() => null));
     const code = parsed.success ? parsed.output.error.code : undefined;
     const message = parsed.success ? parsed.output.error.message : `HTTP ${response.status}`;
-    throw new ApiError(codeFor(response.status, code), message, response.status);
+    const resolved = codeFor(response.status, code);
+
+    // A stored token the server no longer accepts would otherwise fail every
+    // request forever, across restarts — the token is schema-valid, so nothing
+    // else would ever discard it.
+    if (resolved === 'unauthorized') onUnauthorized?.();
+
+    throw new ApiError(resolved, message, response.status);
   }
 
   if (!schema) return undefined as v.InferOutput<TSchema>;
