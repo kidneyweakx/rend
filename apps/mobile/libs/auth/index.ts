@@ -188,3 +188,56 @@ export async function signInWithApple(): Promise<Session> {
     throw new AuthError(authFailureFrom(error));
   }
 }
+
+// ---------------------------------------------------------------------------
+// Development bypass
+//
+// A simulator has no usable authenticator: passkeys need Associated Domains
+// pointing at a real HTTPS host serving an apple-app-site-association, and Sign
+// in with Apple needs a provisioned bundle. Without this there is no way past
+// the sign-in screen locally.
+// ---------------------------------------------------------------------------
+
+/**
+ * Two independent gates, because this hands out an account for a string:
+ *
+ *   1. `__DEV__` — false in any release build, so the call below can never run.
+ *   2. `EXPO_PUBLIC_DEV_AUTH_SECRET` — must be set in `.env.local`, git-ignored.
+ *
+ * The server gates independently on `DEV_AUTH_SECRET`, and that is the gate that
+ * matters: it does not depend on build tooling behaving a particular way.
+ *
+ * As a bonus, the `__DEV__ &&` fold means this function minifies to `return
+ * false` and `devSignIn` below is eliminated with it — verified against a
+ * clean-cache release export, neither the secret nor `/v1/auth/dev` appears in
+ * the output. Treat that as a nice property, not as the security boundary.
+ *
+ * Never put a production value in an `EXPO_PUBLIC_*` variable regardless — they
+ * are inlined into the bundle. There should be no production value to put.
+ */
+export function isDevSignInAvailable(): boolean {
+  return __DEV__ && Boolean(process.env.EXPO_PUBLIC_DEV_AUTH_SECRET);
+}
+
+/**
+ * Sign in as a fixed development account.
+ *
+ * Deterministic per `slot`, so a reinstall lands back on the same account with
+ * the same posts instead of leaving throwaways behind. Different slots give you
+ * two accounts at once — useful for testing reactions between users.
+ */
+export async function devSignIn(slot = 'default'): Promise<Session> {
+  if (!isDevSignInAvailable()) throw new AuthError('unsupported');
+
+  try {
+    const session = await apiRequest('/v1/auth/dev', {
+      method: 'POST',
+      body: { secret: process.env.EXPO_PUBLIC_DEV_AUTH_SECRET, as: slot },
+      schema: SessionSchema,
+    });
+    saveSession(session);
+    return session;
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+}

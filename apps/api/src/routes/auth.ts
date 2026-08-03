@@ -206,20 +206,46 @@ authRoutes.post('/apple', validate('json', AppleLoginInputSchema), async (c) => 
 
 /**
  * `POST /v1/auth/dev` — development only, and 404s unless `DEV_AUTH_SECRET` is
- * set. Exists so the seed script and local testing can run without a hardware
- * authenticator. Setting this in production hands out accounts to anyone who
- * knows the string.
+ * set.
+ *
+ * Exists because a simulator has no usable authenticator: passkeys need
+ * Associated Domains pointing at a real HTTPS host, and Sign in with Apple needs
+ * a provisioned bundle. Without this there is no way to get past the sign-in
+ * screen locally, and no way for the seed script to hold a session.
+ *
+ * Accounts are **deterministic per slot**, so signing in again after a reinstall
+ * lands on the same account with the same posts instead of littering the bucket
+ * with throwaways. `as` picks the slot; omit it for the default one.
+ *
+ * Setting `DEV_AUTH_SECRET` in production hands out accounts to anyone who
+ * knows the string. It is a password.
  */
 authRoutes.post('/dev', async (c) => {
   const secret = c.env.DEV_AUTH_SECRET;
   if (!secret) throw notFound('No route here.');
 
-  const body = (await c.req.json().catch(() => null)) as { secret?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as
+    | { secret?: unknown; as?: unknown }
+    | null;
   if (typeof body?.secret !== 'string' || body.secret !== secret) throw unauthorized();
 
-  const user = await createUser(c.env.REND_BUCKET, Date.now());
-  return c.json(await sessionFor(c.env, user.id), 201);
+  const slot = typeof body.as === 'string' && body.as.trim() ? body.as.trim() : 'default';
+  const userId = await devUserId(slot);
+
+  if (!(await getUser(c.env.REND_BUCKET, userId))) {
+    await createUser(c.env.REND_BUCKET, Date.now(), userId);
+  }
+  return c.json(await sessionFor(c.env, userId));
 });
+
+/** `u_dev_<hash>` — stable for a given slot, and never collides with a real uuid. */
+async function devUserId(slot: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(slot));
+  const hex = Array.from(new Uint8Array(digest).slice(0, 6), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return `u_dev${hex}`;
+}
 
 authRoutes.get('/credentials', requireSession, async (c) => {
   const entries = await listCredentials(c.env.REND_BUCKET, c.var.userId);
