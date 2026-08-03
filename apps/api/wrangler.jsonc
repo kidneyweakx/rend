@@ -2,6 +2,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "rend-api",
   "main": "src/index.ts",
+  // Pinned because this login can see more than one account; without it wrangler
+  // has to ask, and CI cannot answer.
+  "account_id": "8ed27adf5fb9847bb469619634095076",
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
@@ -15,8 +18,10 @@
     }
   ],
 
-  // Pulls a round of public fediverse posts every 15 minutes. Harmless when
-  // FEDIVERSE_TAG_SOURCES is unset — the handler returns immediately.
+  // Pulls a round of public fediverse posts every 15 minutes. Does nothing while
+  // FEDIVERSE_TAG_SOURCES is empty — the handler returns immediately. Note this
+  // does *not* depend on FEDIVERSE_DOMAIN: reading public posts needs no actor
+  // identity, so the feed can fill before this instance federates out.
   "triggers": {
     "crons": ["*/15 * * * *"]
   },

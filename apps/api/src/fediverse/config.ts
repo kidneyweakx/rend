@@ -1,10 +1,17 @@
 // Where federation is switched on, and the one place that knows this instance's
 // public identity.
 //
-// Everything ActivityPub is gated on `FEDIVERSE_DOMAIN`. Without it the routes
-// 404 and the ingest cron is a no-op: an actor document served under the wrong
-// hostname is not a degraded feature, it is a broken identity that other servers
-// will cache.
+// The two directions are gated separately, because they need different things:
+//
+//   out  `FEDIVERSE_DOMAIN` — serving an actor, being followed, delivering
+//        posts. Without it every ActivityPub route 404s, because an actor
+//        document served under the wrong hostname is not a degraded feature, it
+//        is a broken identity other servers will fetch and cache.
+//   in   `FEDIVERSE_TAG_SOURCES` — pulling public posts into the feed. This
+//        needs no identity of our own, so it works with no domain configured.
+//
+// So a fresh instance on a workers.dev URL can fill its feed from the fediverse
+// long before it has a domain to federate out from.
 
 import type { PostCategory } from '@repo/core';
 import { isPostCategory } from '@repo/core';

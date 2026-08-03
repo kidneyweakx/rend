@@ -11,11 +11,13 @@ export interface Env {
   GEMINI_API_KEY?: string;
 
   /**
-   * The public hostname this instance federates as, e.g. `rend.example`.
+   * The public hostname this instance federates *out* as, e.g. `rend.example`.
    *
-   * Absent ⇒ every ActivityPub route returns 404 and the ingest cron does
-   * nothing. Federation is off rather than half-on: an actor served under the
-   * wrong host is worse than no actor.
+   * Absent ⇒ every ActivityPub route returns 404. Federation is off rather than
+   * half-on: an actor served under the wrong host is worse than no actor.
+   *
+   * Does not affect ingest — pulling public posts in needs no identity of our
+   * own, so the feed can fill up before this is set.
    */
   FEDIVERSE_DOMAIN?: string;
 
