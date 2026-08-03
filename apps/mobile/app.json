@@ -10,7 +10,9 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "gg.solidarity.rend"
+      "bundleIdentifier": "gg.solidarity.rend",
+      "usesAppleSignIn": true,
+      "associatedDomains": ["webcredentials:rend.example"]
     },
     "android": {
       "package": "gg.solidarity.rend",

@@ -6,6 +6,7 @@
 // rule 8, no plausible-looking placeholders.
 
 import * as v from 'valibot';
+import { AuthMethodSchema } from './auth';
 import { POST_CATEGORIES } from './categories';
 import { REACTION_KINDS } from './reactions';
 import { MAX_TOPICS_PER_POST, TOPIC_MAX_LENGTH } from './topics';
@@ -199,8 +200,13 @@ export const SessionSchema = v.object({
   userId: v.string(),
   handle: v.string(),
   token: v.string(),
-  /** `@軟爛的水豚#3a1f@rend.example` — how the fediverse addresses this account. */
+  /** `@u8d9b9551@rend.example` — how the fediverse addresses this account. */
   fediverseHandle: v.nullable(v.string()),
+  /**
+   * Which credentials can reach this account. An account with only one is one
+   * lost device away from being gone, so Settings nudges toward adding another.
+   */
+  authMethods: v.array(AuthMethodSchema),
 });
 
 export const ErrorResponseSchema = v.object({

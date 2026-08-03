@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
 
 /**
@@ -26,6 +27,9 @@ export default function RootLayout() {
 function RootNavigator() {
   const { theme, isDark } = useTheme();
   const t = useT();
+  // Read synchronously from MMKV, so the very first frame is already either the
+  // app or the sign-in screen — never a flash of one before the other.
+  const session = useSession();
 
   return (
     <>
@@ -37,15 +41,21 @@ function RootNavigator() {
           headerShadowVisible: false,
           contentStyle: { backgroundColor: theme.background.primary },
         }}>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="compose"
-          options={{
-            presentation: 'modal',
-            title: t('compose.title'),
-            headerShown: false,
-          }}
-        />
+        <Stack.Protected guard={session !== null}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="compose"
+            options={{
+              presentation: 'modal',
+              title: t('compose.title'),
+              headerShown: false,
+            }}
+          />
+        </Stack.Protected>
+
+        <Stack.Protected guard={session === null}>
+          <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+        </Stack.Protected>
       </Stack>
     </>
   );

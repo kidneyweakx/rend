@@ -1,0 +1,190 @@
+// Signing in. Two ways, no passwords, nothing to remember.
+//
+// Both ceremonies end the same way: the server returns a `Session`, which goes
+// into MMKV and flips the root layout from the sign-in screen to the app.
+//
+// The account stays anonymous either way — the handle is still derived from a
+// random id, and Apple's subject is opaque and per-app. What these buy is
+// recovery: a passkey syncs through iCloud Keychain, so a new phone signs into
+// the same 軟爛的水豚 rather than starting over.
+
+import {
+  PasskeyOptionsResponseSchema,
+  SessionSchema,
+  type Session,
+} from '@repo/core';
+import * as AppleAuthentication from 'expo-apple-authentication';
+import { Platform } from 'react-native';
+import * as passkeys from 'react-native-passkeys';
+import { apiRequest, ApiError } from '../api/client';
+import { readSessionSync, saveSession } from '../api/session';
+
+export type AuthFailure =
+  | 'cancelled'
+  | 'unsupported'
+  | 'not_configured'
+  | 'rejected'
+  | 'already_linked'
+  | 'offline'
+  | 'unknown';
+
+export class AuthError extends Error {
+  constructor(readonly reason: AuthFailure) {
+    super(reason);
+    this.name = 'AuthError';
+  }
+}
+
+/** iOS/Android both need a platform authenticator; older devices have none. */
+export function isPasskeySupported(): boolean {
+  return passkeys.isSupported();
+}
+
+export async function isAppleSupported(): Promise<boolean> {
+  return Platform.OS === 'ios' && (await AppleAuthentication.isAvailableAsync());
+}
+
+function authFailureFrom(error: unknown): AuthFailure {
+  if (error instanceof ApiError) {
+    if (error.code === 'not_found') return 'not_configured';
+    if (error.code === 'unauthorized') return 'rejected';
+    if (error.code === 'offline') return 'offline';
+    return 'unknown';
+  }
+  return 'unknown';
+}
+
+/** Sent with register calls so the credential list can say which device it is. */
+function deviceLabel(): string {
+  return Platform.OS === 'ios' ? 'iPhone' : Platform.OS === 'android' ? 'Android' : 'Device';
+}
+
+async function fetchOptions(path: string): Promise<Record<string, unknown>> {
+  const response = await apiRequest(path, {
+    method: 'POST',
+    // Present when adding a credential to an account already signed in; absent
+    // when this is a brand-new account.
+    token: readSessionSync()?.token ?? null,
+    schema: PasskeyOptionsResponseSchema,
+  });
+  return response.options;
+}
+
+/**
+ * Create a passkey.
+ *
+ * Signed out this makes a new account; signed in it adds another way into the
+ * existing one. The server decides which from the token, so the app does not
+ * have to hold two nearly identical flows.
+ */
+export async function registerPasskey(): Promise<Session> {
+  if (!isPasskeySupported()) throw new AuthError('unsupported');
+
+  let options: Record<string, unknown>;
+  try {
+    options = await fetchOptions('/v1/auth/passkey/register/options');
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+
+  let credential;
+  try {
+    credential = await passkeys.create(
+      options as unknown as Parameters<typeof passkeys.create>[0]
+    );
+  } catch {
+    // The native sheet throws on cancel as well as on failure, and does not
+    // reliably distinguish them. Cancel is overwhelmingly the common case, and
+    // treating a cancel as an error would put a red banner on the screen every
+    // time someone changes their mind.
+    throw new AuthError('cancelled');
+  }
+  if (!credential) throw new AuthError('cancelled');
+
+  try {
+    const session = await apiRequest('/v1/auth/passkey/register/verify', {
+      method: 'POST',
+      body: { credential, label: deviceLabel() },
+      token: readSessionSync()?.token ?? null,
+      schema: SessionSchema,
+    });
+    saveSession(session);
+    return session;
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+}
+
+/**
+ * Sign in with an existing passkey.
+ *
+ * No username field anywhere: the credentials are discoverable, so the system
+ * sheet already knows which accounts this device holds.
+ */
+export async function signInWithPasskey(): Promise<Session> {
+  if (!isPasskeySupported()) throw new AuthError('unsupported');
+
+  let options: Record<string, unknown>;
+  try {
+    options = await fetchOptions('/v1/auth/passkey/login/options');
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+
+  let credential;
+  try {
+    credential = await passkeys.get(options as unknown as Parameters<typeof passkeys.get>[0]);
+  } catch {
+    throw new AuthError('cancelled');
+  }
+  if (!credential) throw new AuthError('cancelled');
+
+  try {
+    const session = await apiRequest('/v1/auth/passkey/login/verify', {
+      method: 'POST',
+      body: { credential },
+      schema: SessionSchema,
+    });
+    saveSession(session);
+    return session;
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+}
+
+/**
+ * Sign in with Apple.
+ *
+ * Only the identity token is sent on. We do not request name or email scopes —
+ * rend has no use for either, and not asking is simpler than promising not to
+ * keep them.
+ */
+export async function signInWithApple(): Promise<Session> {
+  if (!(await isAppleSupported())) throw new AuthError('unsupported');
+
+  let identityToken: string | null;
+  try {
+    const credential = await AppleAuthentication.signInAsync({ requestedScopes: [] });
+    identityToken = credential.identityToken;
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    throw new AuthError(code === 'ERR_REQUEST_CANCELED' ? 'cancelled' : 'unknown');
+  }
+  if (!identityToken) throw new AuthError('unknown');
+
+  try {
+    const session = await apiRequest('/v1/auth/apple', {
+      method: 'POST',
+      body: { identityToken },
+      token: readSessionSync()?.token ?? null,
+      schema: SessionSchema,
+    });
+    saveSession(session);
+    return session;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      throw new AuthError('already_linked');
+    }
+    throw new AuthError(authFailureFrom(error));
+  }
+}

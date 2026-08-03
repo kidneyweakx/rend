@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,8 +8,7 @@ import {
 } from '../../components/settings/SettingsList';
 import { Spacing, bottomPad } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
-import type { Session } from '@repo/core';
-import { ensureSession, readSessionSync } from '../../libs/api/session';
+import { useSession } from '../../libs/auth/use-session';
 import { useI18n, useT } from '../../libs/i18n';
 import { useShowOriginals } from '../../libs/prefs';
 
@@ -21,36 +19,9 @@ export default function SettingsScreen() {
   const { preference } = useI18n();
   const [showOriginals, setShowOriginals] = useShowOriginals();
 
-  // Seeded synchronously from MMKV. `failed` is a real state: a first launch
-  // that could not reach the API has no account yet, and leaving the row saying
-  // 「等一下…」 forever would claim work is still happening when it stopped.
-  const [account, setAccount] = useState<Session | null>(readSessionSync);
-  const [accountFailed, setAccountFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (account) return;
-
-    let alive = true;
-    setAccountFailed(false);
-    ensureSession()
-      .then((session) => {
-        if (alive) setAccount(session);
-      })
-      .catch(() => {
-        if (alive) setAccountFailed(true);
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, [account, attempt]);
-
-  const accountValue = account
-    ? account.handle
-    : accountFailed
-      ? t('error.offline')
-      : t('common.loading');
+  // Always present: this screen only exists behind the signed-in guard, and the
+  // session is read synchronously from MMKV. No loading state to get wrong.
+  const account = useSession();
 
   return (
     <ScrollView
@@ -92,9 +63,19 @@ export default function SettingsScreen() {
           icon="person-circle-outline"
           label={t('settings.handle')}
           description={t('settings.handle.help')}
-          value={accountValue}
-          onPress={accountFailed ? () => setAttempt((current) => current + 1) : undefined}
+          value={account?.handle ?? ''}
           trailing="none"
+        />
+        <SettingsRow
+          icon="key-outline"
+          label={t('settings.security')}
+          description={
+            account && account.authMethods.length <= 1
+              ? t('settings.security.onlyOne')
+              : t('settings.security.subtitle')
+          }
+          value={String(account?.authMethods.length ?? 0)}
+          onPress={() => router.push('/settings/security')}
         />
         {/* Only rendered when the instance actually federates — the server
             returns null otherwise, and inventing an address nobody can reach

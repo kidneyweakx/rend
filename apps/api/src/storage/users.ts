@@ -31,8 +31,17 @@ export interface StoredUser {
   createdAt: number;
 }
 
-export async function createUser(bucket: R2Bucket, now: number): Promise<StoredUser> {
-  const user: StoredUser = { id: `u_${crypto.randomUUID()}`, createdAt: now };
+/**
+ * `userId` is passed in when a credential ceremony already minted one — a
+ * passkey stores the account's display name at creation time, so the id has to
+ * exist before the authenticator is asked anything.
+ */
+export async function createUser(
+  bucket: R2Bucket,
+  now: number,
+  userId?: string
+): Promise<StoredUser> {
+  const user: StoredUser = { id: userId ?? `u_${crypto.randomUUID()}`, createdAt: now };
   await Promise.all([
     bucket.put(userKey(user.id), JSON.stringify(user), {
       httpMetadata: { contentType: 'application/json' },

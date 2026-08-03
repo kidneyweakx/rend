@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
+    "ingest": "bun run scripts/ingest.ts",
     "seed": "bun run scripts/seed.ts",
     "check-types": "tsc --noEmit",
     "test": "bun test"
@@ -13,7 +14,9 @@
   "dependencies": {
     "@hono/valibot-validator": "^0.6.1",
     "@repo/core": "*",
+    "@simplewebauthn/server": "^13.3.2",
     "hono": "^4.12.33",
+    "jose": "^6.2.7",
     "valibot": "^1.4.2"
   },
   "devDependencies": {

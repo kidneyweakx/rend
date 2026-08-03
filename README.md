@@ -36,9 +36,17 @@ bun install
 
 ```bash
 cd apps/api
-cp .dev.vars.example .dev.vars     # 填一個隨便的 SESSION_SECRET
+cp .dev.vars.example .dev.vars     # 已經帶了一組可用的 fediverse 來源
 bun run dev                        # wrangler dev → http://localhost:8787
-bun run seed                       # （選用）灌一些本機貼文，dev 專用
+bun run ingest                     # 立刻從 fediverse 拉一輪，不用等 cron
+```
+
+**初期的貼文從 fediverse 來。** `.dev.vars.example` 已經設好八個 hashtag 來源、涵蓋四個分類，`bun run ingest` 跑一次大概進來一百多篇真實貼文，之後 cron 每 15 分鐘補一輪。這比灌假資料好：內容是真的，作者是真的，卡片上有來源站台和原文連結。
+
+想要幾篇中文的本機貼文來測降溫器的話：
+
+```bash
+DEV_AUTH_SECRET=local-dev-only bun run seed
 ```
 
 部署前：
@@ -70,7 +78,13 @@ bun run test
 
 | Method | Path | 做什麼 |
 |--------|------|--------|
-| `POST` | `/v1/session` | 建立匿名帳號，回 `{ userId, handle, token }` |
+| `POST` | `/v1/auth/passkey/register/options` | 開始建 passkey（帶 token 就是加到現有帳號） |
+| `POST` | `/v1/auth/passkey/register/verify` | 驗證並建立帳號，回 session |
+| `POST` | `/v1/auth/passkey/login/options` | 登入 challenge（不需要帳號名稱） |
+| `POST` | `/v1/auth/passkey/login/verify` | 驗證並回 session |
+| `POST` | `/v1/auth/apple` | Sign in with Apple |
+| `GET` | `/v1/auth/credentials` | 這個帳號有哪些登入方式 |
+| `DELETE` | `/v1/auth/credentials/:id` | 移除一組（剩最後一組會拒絕） |
 | `GET` | `/v1/session` | 我是誰 |
 | `GET` | `/v1/feed?cursor=&limit=&exclude=` | 推薦過的一頁，附目前模式（`normal` / `night_snack`） |
 | `POST` | `/v1/posts` | 發文。伺服器端降溫；太熱的回 `422 too_hot` |
@@ -83,7 +97,17 @@ bun run test
 | `GET` | `/v1/search?q=` | 找貼文和話題 |
 | `POST` | `/v1/soften` | 預覽伺服器會存成什麼樣 |
 
-驗證用 `Authorization: Bearer <token>`。Token 是 HMAC 簽的 user id，帳號就是裝置 — 沒有 email、沒有密碼、沒有找回。
+驗證用 `Authorization: Bearer <token>`。Token 是 HMAC 簽的 user id。
+
+**沒有密碼、沒有 email。** 帳號靠 passkey（discoverable credential，登入畫面連帳號輸入框都沒有）或 Sign in with Apple。一個帳號可以有多組憑證，剩最後一組時拒絕移除。帳號依然是匿名的 —— handle 是從隨機 id 推出來的，Apple 的 `sub` 是不透明且每個 app 不同，我們不要 email scope。加這些只是為了手機掉了還救得回來。
+
+要跑起來需要：
+
+1. `app.json` 的 `ios.associatedDomains` 改成 `webcredentials:<你的網域>`（現在是 `rend.example` 佔位）
+2. 那個網域用真 HTTPS 提供 `/.well-known/apple-app-site-association`，裡面有 `webcredentials` 區塊
+3. API 的 `WEBAUTHN_RP_ID` 設同一個網域，`APPLE_AUDIENCES` 設 bundle id
+
+本機開發沒有 authenticator，所以 `.dev.vars` 裡設 `DEV_AUTH_SECRET` 會開啟 `POST /v1/auth/dev`。**production 不要設** —— 那等於一個密碼。
 
 搜尋會誠實回報範圍：話題搜尋是完整的（一次 `list`），貼文搜尋只掃最近 150 則（比對文字要開物件），回應帶 `scanned` 和 `scanTruncated`，畫面照實顯示「只找了最近 N 則」。
 

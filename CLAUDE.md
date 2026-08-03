@@ -275,9 +275,31 @@ bun run ios
 | 白天卻只看得到食物 | 伺服器在 `night_snack` 模式；檢查 `feedModeAt()` 和 worker 的時區 |
 | 標籤一直被退回 | `checkTopic` 是零容忍，`analyzeHeat` 抓到任何訊號就退。那是設計 |
 | 搜尋找不到明明存在的舊貼文 | 只掃最近 `SEARCH_SCAN_LIMIT` 則；`scanTruncated` 會是 true，畫面要照實說 |
+| 系統不跳 passkey 視窗 | `app.json` 的 `ios.associatedDomains` 要跟 `WEBAUTHN_RP_ID` 一致，而且那個網域要真的用 HTTPS 提供 `apple-app-site-association` |
+| Apple 登入一直 401 | `APPLE_AUDIENCES` 要包含 app 的 bundle id。`aud` 不符是**故意**擋掉的 |
+| 登入路由 404 | `WEBAUTHN_RP_ID`（或 `FEDIVERSE_DOMAIN`）/ `APPLE_AUDIENCES` 沒設 |
 | 別的站台追蹤不到 | `FEDIVERSE_DOMAIN` 沒設 → 所有 AP 路由 404。設了就要跟真實對外主機名一致 |
 | inbox 一直 401 | 簽章驗證失敗。`verifySignature` 要求同時涵蓋 `(request-target)`、`digest`、`date`，而且 keyId 必須跟 actor 同 origin |
 | 讀取舊貼文時某個欄位是 undefined | R2 存的是當時的形狀。在 `storage/posts.ts` 的 `hydrate()` 補預設值，不要在使用端加 `??` |
+
+## 帳號（`apps/api/src/auth/`、`apps/mobile/libs/auth/`）
+
+沒有密碼、沒有 email、沒有匿名自動建帳號。兩種進來的方式：
+
+- **Passkey**（預設）—— discoverable credential，`userVerification: 'required'`。登入畫面**沒有帳號輸入框**：憑證本身知道自己屬於哪個帳號。iCloud Keychain 同步，所以換手機直接進得去同一個 `軟爛的水豚`。
+- **Sign in with Apple** —— 只送 `identityToken`，伺服器用 jose 對 Apple 的 JWKS 驗簽，並且**一定要檢查 `aud`**。少了 `aud` 檢查就是那個經典漏洞：Apple 幫別的 app 簽的 token 也是「Apple 簽的」。我們只留 `sub`（每個 app 不同的不透明 id），不要 name/email scope。
+
+帳號本身沒變：一樣是 `u_<uuid>`、一樣是推導出來的中文 handle、一樣的 fediverse actor。加這些只是為了**救得回來** —— 以前手機掉了帳號就沒了。
+
+規則：
+
+- **一個帳號可以有多組憑證**（每台裝置一個 passkey，再加 Apple）。Settings 會列出來也可以移除，但**剩最後一組時拒絕移除** —— 拿掉就永遠進不來了。
+- **Challenge 存在 R2、一次性、3 分鐘過期**，而且過期的也會被消耗掉（不然可以拿同一個 key 一直探）。
+- **帳號在 verify 成功時才建立**，不是在 options 階段。中途放棄的 ceremony 不該留下空帳號。
+- **`WEBAUTHN_RP_ID` / `APPLE_AUDIENCES` 沒設就 404**，跟 federation 一樣的邏輯。用錯 rpID 註冊的 passkey 不是「比較差的憑證」，是系統之後根本不會再提供的憑證。
+- **`DEV_AUTH_SECRET` 只能在本機。** 它會開啟 `POST /v1/auth/dev`，等於一個密碼。production 設了就是把帳號送給知道字串的人。
+
+App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定是 app 還是登入畫面，不會閃。
 
 ## 聯邦宇宙（`apps/api/src/fediverse/`）
 
@@ -298,6 +320,12 @@ rend 是一個 ActivityPub 伺服器。兩個方向：
 3. **分類由 operator 在設定裡宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_TAG_SOURCES` 裡寫了。
 4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— rend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
 5. 收到 `Delete` 就真的刪掉。
+
+### 已知限制：降溫器只懂中文
+
+`lexicon.ts` 是手工的中文詞表，所以英文、日文的聯邦貼文幾乎不會被降溫 —— 實測拉 158 篇進來，`softenedBy` 全是 `none`。這不是壞掉，是規則引擎的真實範圍：**它偵測不到的東西，它就不會假裝偵測到**。
+
+熱度偵測不到 ≠ 內容安全。目前擋住非中文爛內容的是「只從 operator 指定的 hashtag 拉」這件事，不是降溫器。要真的處理多語言，那是 Gemini Flash 的工作 —— `softenerFor()` 的接口已經在那裡了。**不要**為了讓數字好看而硬塞幾個英文髒話進詞表，那只會製造「我們有在管」的錯覺。
 
 ### 出去的時候送的是降溫後的版本
 

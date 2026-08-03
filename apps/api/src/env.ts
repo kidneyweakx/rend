@@ -27,6 +27,35 @@ export interface Env {
    * guesses a category from the content — see rule 8.
    */
   FEDIVERSE_TAG_SOURCES?: string;
+
+  /**
+   * The domain passkeys are scoped to. Defaults to `FEDIVERSE_DOMAIN`.
+   *
+   * Must match the `webcredentials:` entry in the app's Associated Domains and
+   * the `apple-app-site-association` served from that host, or iOS will not
+   * offer the passkey.
+   */
+  WEBAUTHN_RP_ID?: string;
+
+  /**
+   * Extra accepted origins, comma separated. Android sends
+   * `android:apk-key-hash:<base64>`, which cannot be derived from the domain.
+   */
+  WEBAUTHN_EXTRA_ORIGINS?: string;
+
+  /**
+   * Accepted `aud` values for Sign in with Apple, comma separated — the app's
+   * bundle id, plus a Services ID if there is a web client. Absent ⇒ the Apple
+   * route 404s.
+   */
+  APPLE_AUDIENCES?: string;
+
+  /**
+   * Development only. When set, `POST /v1/auth/dev` mints a session for a
+   * throwaway account so the seed script and local testing can run without an
+   * authenticator. Never set this in production — it is a password.
+   */
+  DEV_AUTH_SECRET?: string;
 }
 
 export interface AppBindings {

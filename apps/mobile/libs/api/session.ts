@@ -1,52 +1,43 @@
-// The anonymous account. Created once on first launch and kept in MMKV forever.
+// The signed-in account.
 //
-// `readSessionSync()` is synchronous on purpose: the feed screen needs a token
-// during its own render to decide whether to paint a cached page, and rule 10
-// forbids awaiting anything before the first frame.
+// There is no anonymous auto-create any more: an account exists because a
+// passkey or an Apple id vouches for it. `libs/auth/` runs those ceremonies and
+// hands the resulting session here to be stored.
+//
+// `readSessionSync()` is synchronous on purpose — the root layout decides
+// whether to show the app or the sign-in screen during its own render, and rule
+// 10 forbids awaiting anything before the first frame.
 
 import { SessionSchema, type Session } from '@repo/core';
 import { prefs, readJson, writeJson } from '../storage';
 import { PREF_KEYS } from '../storage/keys';
-import { apiRequest, setUnauthorizedHandler } from './client';
+import { ApiError, setUnauthorizedHandler } from './client';
 
 export function readSessionSync(): Session | null {
   return readJson(prefs, PREF_KEYS.session, SessionSchema);
 }
 
-let inFlight: Promise<Session> | null = null;
-
-/**
- * Return the stored session, creating one if this device has never had one.
- *
- * Concurrent callers share a single in-flight request — otherwise a cold start
- * that renders the feed and the settings tab at once would create two accounts.
- */
-export async function ensureSession(): Promise<Session> {
-  const existing = readSessionSync();
-  if (existing) return existing;
-
-  inFlight ??= apiRequest('/v1/session', { method: 'POST', schema: SessionSchema })
-    .then((session) => {
-      writeJson(prefs, PREF_KEYS.session, session);
-      return session;
-    })
-    .finally(() => {
-      inFlight = null;
-    });
-
-  return inFlight;
+export function saveSession(session: Session): void {
+  writeJson(prefs, PREF_KEYS.session, session);
 }
 
 /**
- * Discard a token the server rejected. The next `ensureSession()` creates a
- * fresh account — the old one is unreachable either way, and an app that can
- * never authenticate again is worse than one that starts over.
+ * Discard the stored session.
+ *
+ * Also the 401 handler: a token the server has stopped accepting would
+ * otherwise sit in MMKV failing every request forever, across restarts, because
+ * it is still perfectly schema-valid. Dropping it sends the app back to the
+ * sign-in screen, where the passkey signs straight back into the same account.
  */
 export function clearSession(): void {
   prefs.remove(PREF_KEYS.session);
-  inFlight = null;
 }
 
-// Registered once, at import time, so any 401 from any endpoint drops the dead
-// token instead of leaving it in MMKV to fail every future request.
 setUnauthorizedHandler(clearSession);
+
+/** The bearer token for an API call, or an `unauthorized` error if signed out. */
+export function requireToken(): string {
+  const session = readSessionSync();
+  if (!session) throw new ApiError('unauthorized', 'Not signed in.');
+  return session.token;
+}

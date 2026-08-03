@@ -16,11 +16,7 @@ import {
   type TopicDirectoryResponse,
 } from '@repo/core';
 import { apiRequest } from './client';
-import { ensureSession } from './session';
-
-async function token(): Promise<string> {
-  return (await ensureSession()).token;
-}
+import { requireToken as token } from './session';
 
 export interface FetchFeedOptions {
   cursor?: string | null;
@@ -41,7 +37,7 @@ export async function fetchFeed({
   if (exclude?.length) query.set('exclude', exclude.slice(0, 50).join(','));
 
   return apiRequest(`/v1/feed?${query.toString()}`, {
-    token: await token(),
+    token: token(),
     schema: FeedResponseSchema,
     signal,
   });
@@ -51,17 +47,17 @@ export async function createPost(input: CreatePostInput): Promise<Post> {
   return apiRequest('/v1/posts', {
     method: 'POST',
     body: input,
-    token: await token(),
+    token: token(),
     schema: PostSchema,
   });
 }
 
 export async function fetchPost(id: string, signal?: AbortSignal): Promise<Post> {
-  return apiRequest(`/v1/posts/${id}`, { token: await token(), schema: PostSchema, signal });
+  return apiRequest(`/v1/posts/${id}`, { token: token(), schema: PostSchema, signal });
 }
 
 export async function deletePost(id: string): Promise<void> {
-  await apiRequest(`/v1/posts/${id}`, { method: 'DELETE', token: await token() });
+  await apiRequest(`/v1/posts/${id}`, { method: 'DELETE', token: token() });
 }
 
 /** `kind: null` takes the reaction back. */
@@ -69,7 +65,7 @@ export async function reactToPost(id: string, kind: ReactionKind | null): Promis
   return apiRequest(`/v1/posts/${id}/reaction`, {
     method: 'PUT',
     body: { kind },
-    token: await token(),
+    token: token(),
     schema: PostSchema,
   });
 }
@@ -84,7 +80,7 @@ export async function reactToPost(id: string, kind: ReactionKind | null): Promis
 /** The softest-topics directory. Never a trending list — see the API's rank notes. */
 export async function fetchTopics(signal?: AbortSignal): Promise<TopicDirectoryResponse> {
   return apiRequest('/v1/topics', {
-    token: await token(),
+    token: token(),
     schema: TopicDirectoryResponseSchema,
     signal,
   });
@@ -98,7 +94,7 @@ export async function fetchTopicFeed(
   if (cursor) query.set('cursor', cursor);
 
   return apiRequest(`/v1/topics/${encodeURIComponent(topic)}?${query.toString()}`, {
-    token: await token(),
+    token: token(),
     schema: FeedResponseSchema,
     signal,
   });
@@ -114,7 +110,7 @@ export async function search(
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query });
   return apiRequest(`/v1/search?${params.toString()}`, {
-    token: await token(),
+    token: token(),
     schema: SearchResponseSchema,
     signal,
   });
@@ -124,7 +120,7 @@ export async function softenDraft(text: string, signal?: AbortSignal): Promise<S
   return apiRequest('/v1/soften', {
     method: 'POST',
     body: { text },
-    token: await token(),
+    token: token(),
     schema: SoftenResultSchema,
     signal,
   });

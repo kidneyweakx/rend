@@ -35,9 +35,26 @@ const DRAFTS: { text: string; category: PostCategory; topics?: string[] }[] = [
 ];
 
 async function main(): Promise<void> {
-  const sessionResponse = await fetch(`${API_URL}/v1/session`, { method: 'POST' });
+  // Real accounts need a passkey or Apple, neither of which a script has. The
+  // dev route only exists when DEV_AUTH_SECRET is set, which it must not be in
+  // production.
+  const devSecret = process.env.DEV_AUTH_SECRET;
+  if (!devSecret) {
+    throw new Error(
+      'DEV_AUTH_SECRET is not set. Put it in apps/api/.dev.vars and export the same value here.'
+    );
+  }
+
+  const sessionResponse = await fetch(`${API_URL}/v1/auth/dev`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ secret: devSecret }),
+  });
   if (!sessionResponse.ok) {
-    throw new Error(`could not create a session: ${sessionResponse.status} — is \`bun run dev\` up?`);
+    throw new Error(
+      `could not create a session: ${sessionResponse.status} — is \`bun run dev\` up, ` +
+        'and does DEV_AUTH_SECRET match .dev.vars?'
+    );
   }
   const { token, handle } = (await sessionResponse.json()) as { token: string; handle: string };
   console.log(`seeding as ${handle}`);

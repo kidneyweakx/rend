@@ -33,12 +33,24 @@
     // other servers will fetch and cache.
     "FEDIVERSE_DOMAIN": "",
 
-    // Hashtag timelines to pull public posts from, so a new instance has a feed
-    // before it has users. The operator declares the rend category per source;
-    // nothing infers one from the content.
+    // Where the feed comes from before this instance has users. Each entry
+    // declares which rend category it maps to; nothing infers one from the
+    // content. See .dev.vars.example for a set covering all four categories.
     //
-    // "FEDIVERSE_TAG_SOURCES": "[{\"host\":\"mastodon.social\",\"tag\":\"caturday\",\"category\":\"cat_calories\"}]"
-    "FEDIVERSE_TAG_SOURCES": ""
+    // Empty ⇒ the cron runs and does nothing.
+    "FEDIVERSE_TAG_SOURCES": "",
+
+    // Passkeys. Falls back to FEDIVERSE_DOMAIN when empty; with both empty the
+    // passkey routes 404. Must match the app's Associated Domains entitlement
+    // and the apple-app-site-association file served from that host.
+    "WEBAUTHN_RP_ID": "",
+    // Android sends `android:apk-key-hash:<base64>` as its origin, which cannot
+    // be derived from the domain. Comma separated.
+    "WEBAUTHN_EXTRA_ORIGINS": "",
+
+    // Sign in with Apple: accepted `aud` values, comma separated. The app bundle
+    // id, plus a Services ID if there is ever a web client. Empty ⇒ route 404s.
+    "APPLE_AUDIENCES": "gg.solidarity.rend"
   }
 
   // Secrets — never in this file:

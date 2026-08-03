@@ -4,6 +4,7 @@ import { logger } from 'hono/logger';
 import type { AppBindings, Env } from './env';
 import { runIngest } from './fediverse/bootstrap';
 import { ApiError, errorBody } from './http';
+import { authRoutes } from './routes/auth';
 import { fediverseRoutes } from './routes/fediverse';
 import { feedRoutes } from './routes/feed';
 import { postRoutes } from './routes/posts';
@@ -21,6 +22,7 @@ app.use('/v1/*', cors({ origin: '*', allowHeaders: ['authorization', 'content-ty
 
 app.get('/health', (c) => c.json({ ok: true }));
 
+app.route('/v1/auth', authRoutes);
 app.route('/v1/session', sessionRoutes);
 app.route('/v1/posts', postRoutes);
 app.route('/v1/feed', feedRoutes);
