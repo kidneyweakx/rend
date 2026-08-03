@@ -2,7 +2,7 @@
 
 Threads 的反面。一個「反炎上」的社群：沒有讚、沒有轉發、沒有排行榜，貼文送出前會先被降溫，晚上 11 點之後只准聊食物，滑太久會出現水豚叫你去喝水。
 
-Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package，turborepo 管理，bun 當 package manager。
+Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun workspaces，沒有 build orchestrator。
 
 ## Agent operations (read first, every session)
 
@@ -25,7 +25,7 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package，turborep
 | `apps/mobile/libs/storage/` | MMKV。`prefs`（帳號＋設定，不會被清）與 `cache`（feed 快照＋草稿，可以清） |
 | `apps/mobile/libs/i18n/` | 扁平 dotted-key JSON。`zh-Hant.json` 是 source of truth |
 | `apps/mobile/libs/api/` | 唯一會發 request 的地方 |
-| `apps/web/`, `apps/docs/` | create-turbo 留下來的 Next.js 樣板，還沒動過 |
+| `tsconfig.base.json` | 根目錄唯一一份 tsc 設定，core 和 api 用相對路徑 extends |
 
 ## The product rules, in code
 
@@ -242,9 +242,9 @@ const t = useT();
 
 ```bash
 bun install
-bun run check-types          # turbo → 每個 package 的 tsc --noEmit
-bun run test                 # turbo → core + api 的 bun test
-bun run dev                  # turbo → 全部 dev server
+bun run check-types          # bun --filter '*' → 每個 workspace 的 tsc --noEmit
+bun run test                 # bun --filter '*' → core + api + mobile 的 bun test
+bun run dev                  # bun --filter '*' → api 和 mobile 的 dev server
 
 # API
 cd apps/api

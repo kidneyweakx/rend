@@ -22,9 +22,10 @@ Threads 的反面。一個刻意做得很難吵架的社群 App：
 | `apps/mobile` | Expo Router App（SDK 57 / RN 0.86），MMKV 本地儲存 |
 | `apps/api` | Cloudflare Worker：Hono + valibot + R2 |
 | `packages/core` | 共用 domain：降溫器、吵架偵測、宵夜時間、防捲計時、valibot schema |
-| `apps/web`、`apps/docs`、`packages/ui` | create-turbo 留下來的 Next.js 樣板，還沒開始動 |
 
-`packages/core` 是重點：**降溫邏輯只有一份**。手機端在你打字時跑它做即時預覽，API 在存檔前跑同一個函式 — 所以預覽看到什麼，發出去就是什麼，而改過的 client 也繞不過檢查。
+就這三個，沒有別的。bun workspaces 直接跑，沒有 build orchestrator，`tsconfig.base.json` 是根目錄唯一一份 tsc 設定。
+
+`packages/core` 是重點，也是唯一一個內部依賴：**降溫邏輯只有一份**。手機端在你打字時跑它做即時預覽，API 在存檔前跑同一個函式 — 所以預覽看到什麼，發出去就是什麼，而改過的 client 也繞不過檢查。
 
 ## 跑起來
 

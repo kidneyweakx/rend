@@ -2,8 +2,6 @@
 
 # Dependencies
 node_modules
-.pnp
-.pnp.js
 
 # Local env files
 .env
@@ -15,9 +13,6 @@ node_modules
 
 # Testing
 coverage
-
-# Turbo
-.turbo
 
 # Cloudflare
 .wrangler
@@ -32,20 +27,11 @@ ios/
 *.key
 *.mobileprovision
 
-# Vercel
-.vercel
-
-# Build Outputs
-.next/
-out/
-build
+# Build outputs
 dist
 
-
 # Debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
+*.log
 
 # Misc
 .DS_Store
