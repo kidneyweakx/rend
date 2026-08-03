@@ -15,7 +15,13 @@ import { useTheme } from '../../context/ThemeContext';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { readableTextOn } from './contrast';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive' | 'outline';
+export type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'ghost'
+  | 'destructive'
+  | 'destructive-ghost'
+  | 'outline';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 export type ButtonShape = 'pill' | 'rounded';
 export type ButtonHaptic = 'selection' | 'tap' | 'success' | 'warning' | 'none';
@@ -132,6 +138,9 @@ function ThemedButtonComponent({
   } else if (variant === 'destructive') {
     backgroundColor = theme.status.error;
     textColor = readableTextOn(theme.status.error);
+    fontWeight = '700';
+  } else if (variant === 'destructive-ghost') {
+    textColor = theme.status.error;
     fontWeight = '700';
   }
 

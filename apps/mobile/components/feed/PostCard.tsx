@@ -98,6 +98,17 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
             </ThemedText>
           </View>
 
+          {/* Only ever true in 「我的貼文」 — the feed, topics and search never
+              return a hidden post. Drawn here rather than on that screen so a
+              post can never be rendered as live anywhere while it is not. */}
+          {post.hidden ? (
+            <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+              <ThemedText variant="captionSmall" tone="error">
+                {t('post.hidden')}
+              </ThemedText>
+            </View>
+          ) : null}
+
           {post.softenedBy !== 'none' ? (
             <View style={[styles.chip, { backgroundColor: theme.accentSoft }]}>
               {/* Says which softener ran. Never claims AI for a regex. */}

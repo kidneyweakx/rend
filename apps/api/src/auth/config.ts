@@ -36,7 +36,7 @@ export function webAuthnConfig(env: Env): WebAuthnConfig | null {
 
   return {
     rpID,
-    rpName: 'rend',
+    rpName: 'xrend',
     origins: [`https://${rpID}`, ...extra],
   };
 }

@@ -33,7 +33,7 @@ const TopicFeedQuerySchema = v.object({
  * a topic that starts attracting arguments visibly sinks.
  */
 topicRoutes.get('/', async (c) => {
-  const { summaries } = await readTopicDirectory(c.env.REND_BUCKET);
+  const { summaries } = await readTopicDirectory(c.env.XREND_BUCKET);
   const body: TopicDirectoryResponse = {
     topics: summaries,
     generatedAt: Date.now(),
@@ -48,7 +48,7 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   if (!checked.ok) throw badRequest(`Not a usable topic: ${checked.reason}`);
 
   const { cursor, limit = 20 } = c.req.valid('query');
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
   const now = new Date();
   const mode = feedModeAt(now);
 

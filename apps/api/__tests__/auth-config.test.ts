@@ -3,7 +3,7 @@ import { appleConfig, webAuthnConfig } from '../src/auth/config';
 import type { Env } from '../src/env';
 
 const env = (overrides: Partial<Env> = {}): Env =>
-  ({ REND_BUCKET: {}, SESSION_SECRET: 's', ...overrides }) as Env;
+  ({ XREND_BUCKET: {}, SESSION_SECRET: 's', ...overrides }) as Env;
 
 describe('webAuthnConfig', () => {
   test('is null when neither the rpID nor the federation domain is set', () => {
@@ -11,7 +11,7 @@ describe('webAuthnConfig', () => {
   });
 
   test('falls back to the federation domain so the two cannot drift', () => {
-    expect(webAuthnConfig(env({ FEDIVERSE_DOMAIN: 'rend.example' }))?.rpID).toBe('rend.example');
+    expect(webAuthnConfig(env({ FEDIVERSE_DOMAIN: 'xrend.example' }))?.rpID).toBe('xrend.example');
   });
 
   test('an explicit rpID wins over the federation domain', () => {
@@ -22,26 +22,26 @@ describe('webAuthnConfig', () => {
   });
 
   test('strips a scheme or trailing slash rather than producing a broken rpID', () => {
-    expect(webAuthnConfig(env({ WEBAUTHN_RP_ID: 'https://rend.example/' }))?.rpID).toBe(
-      'rend.example'
+    expect(webAuthnConfig(env({ WEBAUTHN_RP_ID: 'https://xrend.example/' }))?.rpID).toBe(
+      'xrend.example'
     );
   });
 
   test('always accepts https on the rpID as an origin', () => {
-    expect(webAuthnConfig(env({ WEBAUTHN_RP_ID: 'rend.example' }))?.origins).toEqual([
-      'https://rend.example',
+    expect(webAuthnConfig(env({ WEBAUTHN_RP_ID: 'xrend.example' }))?.origins).toEqual([
+      'https://xrend.example',
     ]);
   });
 
   test('android origins are added, since they cannot be derived from the domain', () => {
     const config = webAuthnConfig(
       env({
-        WEBAUTHN_RP_ID: 'rend.example',
+        WEBAUTHN_RP_ID: 'xrend.example',
         WEBAUTHN_EXTRA_ORIGINS: 'android:apk-key-hash:abc, android:apk-key-hash:def',
       })
     );
     expect(config?.origins).toEqual([
-      'https://rend.example',
+      'https://xrend.example',
       'android:apk-key-hash:abc',
       'android:apk-key-hash:def',
     ]);
@@ -55,8 +55,8 @@ describe('appleConfig', () => {
   });
 
   test('accepts a bundle id and a services id together', () => {
-    expect(appleConfig(env({ APPLE_AUDIENCES: 'gg.solidarity.rend, gg.solidarity.web' }))).toEqual(
-      { audiences: ['gg.solidarity.rend', 'gg.solidarity.web'] }
+    expect(appleConfig(env({ APPLE_AUDIENCES: 'gg.solidarity.xrend, gg.solidarity.web' }))).toEqual(
+      { audiences: ['gg.solidarity.xrend', 'gg.solidarity.web'] }
     );
   });
 });

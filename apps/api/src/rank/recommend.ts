@@ -3,7 +3,7 @@
 // The one design decision worth stating out loud: **engagement is not a ranking
 // signal**. Not reactions, not reply counts, not dwell time. A feed that ranks
 // by engagement is a feed that learns to reward whatever provokes people, which
-// is the exact product we are the opposite of. rend ranks on two things it can
+// is the exact product we are the opposite of. xrend ranks on two things it can
 // read straight off R2 object metadata:
 //
 //   softness  — how little heat survived the cooler

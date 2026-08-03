@@ -1,4 +1,4 @@
-// Fediverse post bodies arrive as HTML. rend renders plain text, so this turns
+// Fediverse post bodies arrive as HTML. xrend renders plain text, so this turns
 // one into the other.
 //
 // Deliberately not a general-purpose sanitiser: nothing here ever produces

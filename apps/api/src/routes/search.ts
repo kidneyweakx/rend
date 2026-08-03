@@ -48,7 +48,7 @@ function matchesText(haystack: string, needle: string): boolean {
 searchRoutes.get('/', validate('query', SearchQuerySchema), async (c) => {
   const { q, limit = 20 } = c.req.valid('query');
   const needle = q.toLocaleLowerCase();
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
   const now = Date.now();
 
   const [{ summaries }, window, blockedAuthors] = await Promise.all([

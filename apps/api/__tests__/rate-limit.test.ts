@@ -22,7 +22,7 @@ function createFakeRateLimiter(success = true): RateLimit & { keys: string[] } {
 }
 
 const env = (overrides: Partial<Env> = {}): Env => ({
-  REND_BUCKET: createFakeBucket(),
+  XREND_BUCKET: createFakeBucket(),
   SESSION_SECRET: 'test-secret',
   ...overrides,
 });

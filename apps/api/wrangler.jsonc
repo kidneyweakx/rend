@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "rend-api",
+  "name": "xrend-api",
   "main": "src/index.ts",
   // Pinned because this login can see more than one account; without it wrangler
   // has to ask, and CI cannot answer.
@@ -9,12 +9,12 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
-  // Everything rend stores lives in one bucket. Key layout: src/storage/keys.ts.
+  // Everything xrend stores lives in one bucket. Key layout: src/storage/keys.ts.
   "r2_buckets": [
     {
-      "binding": "REND_BUCKET",
-      "bucket_name": "rend",
-      "preview_bucket_name": "rend-preview"
+      "binding": "XREND_BUCKET",
+      "bucket_name": "xrend",
+      "preview_bucket_name": "xrend-preview"
     }
   ],
 
@@ -71,7 +71,7 @@
     "FEDIVERSE_DOMAIN": "",
 
     // Where the feed comes from before this instance has users. Each entry
-    // declares which rend category it maps to; nothing infers one from the
+    // declares which xrend category it maps to; nothing infers one from the
     // content. See .dev.vars.example for a set covering all four categories.
     //
     // Empty ⇒ the cron runs and does nothing.
@@ -83,11 +83,13 @@
     "WEBAUTHN_RP_ID": "",
     // Android sends `android:apk-key-hash:<base64>` as its origin, which cannot
     // be derived from the domain. Comma separated.
+    //
+    // Empty on purpose while xrend ships iOS-only — see ANDROID_* below.
     "WEBAUTHN_EXTRA_ORIGINS": "",
 
     // Sign in with Apple: accepted `aud` values, comma separated. The app bundle
     // id, plus a Services ID if there is ever a web client. Empty ⇒ route 404s.
-    "APPLE_AUDIENCES": "gg.solidarity.rend",
+    "APPLE_AUDIENCES": "gg.solidarity.xrend",
 
     // Fully-qualified app ids (`TEAMID.bundleid`) for
     // /.well-known/apple-app-site-association. This is what binds passkeys to
@@ -99,6 +101,13 @@
     "APPLE_APP_IDS": "",
 
     // The Android half, served at /.well-known/assetlinks.json.
+    //
+    // Empty on purpose, not an unfinished TODO: xrend ships iOS first, so nobody
+    // needs to go dig a signing-cert fingerprint out of EAS yet. Unconfigured
+    // means the assetlinks route 404s, which is the honest answer while no
+    // Android build exists — there is no app for that file to vouch for.
+    // The route itself is written and tested; filling these two in is the whole
+    // of turning it on.
     "ANDROID_PACKAGE_NAME": "",
     "ANDROID_CERT_FINGERPRINTS": ""
   }

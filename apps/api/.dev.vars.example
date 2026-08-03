@@ -4,14 +4,14 @@
 SESSION_SECRET=local-dev-secret-change-me
 
 # Where the feed comes from before you have users. Each source declares which
-# rend category it maps to — nothing infers one from the content. Public posts
+# xrend category it maps to — nothing infers one from the content. Public posts
 # only; hot ones are refused rather than cooled and reposted.
 #
 # Pull a round immediately with `bun run ingest` instead of waiting for the cron.
 FEDIVERSE_TAG_SOURCES=[{"host":"mastodon.social","tag":"caturday","category":"cat_calories"},{"host":"mastodon.social","tag":"catsofmastodon","category":"cat_calories"},{"host":"mstdn.jp","tag":"猫","category":"cat_calories"},{"host":"mastodon.social","tag":"food","category":"food_treaty"},{"host":"mstdn.jp","tag":"飯テロ","category":"food_treaty"},{"host":"mastodon.social","tag":"todayilearned","category":"useless_fact"},{"host":"mastodon.social","tag":"uselessfacts","category":"useless_fact"},{"host":"mastodon.social","tag":"slowliving","category":"soft_daily"}]
 
 # Needed for the ActivityPub routes and as the passkey rpID fallback.
-FEDIVERSE_DOMAIN=rend.local.test
+FEDIVERSE_DOMAIN=xrend.local.test
 
 # Local only. Enables POST /v1/auth/dev so `bun run seed` and manual testing can
 # get a session without a hardware authenticator. NEVER set this in production —
@@ -21,23 +21,23 @@ DEV_AUTH_SECRET=local-dev-only
 # Passkeys. Must match the app's Associated Domains entitlement and the
 # apple-app-site-association served from that host. Falls back to
 # FEDIVERSE_DOMAIN when unset; unset both and the passkey routes 404.
-# WEBAUTHN_RP_ID=rend.example
+# WEBAUTHN_RP_ID=xrend.example
 # WEBAUTHN_EXTRA_ORIGINS=android:apk-key-hash:<base64>
 
 # Sign in with Apple. Comma-separated accepted `aud` values: the app bundle id,
 # plus a Services ID if there is a web client. Unset and the Apple route 404s.
-# APPLE_AUDIENCES=gg.solidarity.rend
+# APPLE_AUDIENCES=gg.solidarity.xrend
 
 # Fully-qualified app ids for /.well-known/apple-app-site-association, which is
 # what lets iOS bind passkeys to this host. Separate from APPLE_AUDIENCES because
 # that one may hold a Services ID, which is not an app id. Find the team id in
 # the Apple Developer membership page.
-# APPLE_APP_IDS=ABCDE12345.gg.solidarity.rend
+# APPLE_APP_IDS=ABCDE12345.gg.solidarity.xrend
 
 # The Android half, served at /.well-known/assetlinks.json. Fingerprints are the
 # SHA-256 of your signing certs, colon-separated hex, comma separated between
 # certs. Without these, passkeys silently never appear on Android.
-# ANDROID_PACKAGE_NAME=gg.solidarity.rend
+# ANDROID_PACKAGE_NAME=gg.solidarity.xrend
 # ANDROID_CERT_FINGERPRINTS=AB:CD:EF:...
 
 # Optional — set BOTH to route softening through Gemini Flash. Leave them unset

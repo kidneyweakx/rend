@@ -1,9 +1,23 @@
-// Anonymous sessions. There is no password, no email and no recovery: the token
-// the device stores in MMKV *is* the account. Losing the device loses the
-// handle, which for a feed of capybaras and fried chicken is the right trade.
+// Anonymous sessions. There is no password and no email: the token the device
+// stores in MMKV is what proves the account. Passkeys and Apple are what make it
+// recoverable; this file is only about the bearer token those ceremonies mint.
 //
-// Token format: `<userId>.<base64url(HMAC-SHA256(userId))>`. Verification goes
-// through `crypto.subtle.verify`, which compares in constant time.
+// Token format: `<userId>.<epoch>.<base64url(HMAC-SHA256("<userId>.<epoch>"))>`.
+// Verification goes through `crypto.subtle.verify`, which compares in constant
+// time.
+//
+// The epoch is what makes 「登出所有裝置」 possible at all. A plain
+// `HMAC(userId)` is valid forever and cannot be withdrawn, so a lost phone used
+// to mean the only way to lock it out was deleting the account. Bumping the
+// stored epoch invalidates every token ever issued for that account, because the
+// number they were signed over no longer matches the one on record.
+//
+// That check costs one small R2 read on *every* authenticated request, reads
+// included. The account-still-exists check this replaces was deliberately
+// mutation-only, on the grounds that a deleted account has nothing left to read
+// — true, and irrelevant here: a revoked token belongs to a live account with a
+// feed, a post list and a block list behind it. Revocation that only stops
+// writes would be a promise the settings screen could not honestly make.
 
 import { createMiddleware } from 'hono/factory';
 import type { AppBindings } from './env';
@@ -38,31 +52,56 @@ async function keyFor(secret: string): Promise<CryptoKey> {
   );
 }
 
-export async function issueToken(secret: string, userId: string): Promise<string> {
-  const signature = await crypto.subtle.sign(
-    'HMAC',
-    await keyFor(secret),
-    encoder.encode(userId)
-  );
-  return `${userId}.${base64UrlEncode(signature)}`;
+export interface TokenClaims {
+  userId: string;
+  /** Must equal the account's stored `tokenEpoch` or the token is spent. */
+  tokenEpoch: number;
 }
 
-/** Returns the userId the token vouches for, or `null` if it does not verify. */
-export async function verifyToken(secret: string, token: string): Promise<string | null> {
-  const separator = token.lastIndexOf('.');
-  if (separator <= 0) return null;
+export async function issueToken(
+  secret: string,
+  userId: string,
+  tokenEpoch: number
+): Promise<string> {
+  const payload = `${userId}.${tokenEpoch}`;
+  const signature = await crypto.subtle.sign('HMAC', await keyFor(secret), encoder.encode(payload));
+  return `${payload}.${base64UrlEncode(signature)}`;
+}
 
-  const userId = token.slice(0, separator);
-  const signature = base64UrlDecode(token.slice(separator + 1));
+/**
+ * What the token claims, or `null` if it does not verify.
+ *
+ * Verifying only proves the claims were not tampered with — whether the epoch is
+ * still current is a question for the account record, which is `requireSession`'s
+ * job.
+ */
+export async function verifyToken(secret: string, token: string): Promise<TokenClaims | null> {
+  const signatureAt = token.lastIndexOf('.');
+  if (signatureAt <= 0) return null;
+
+  const payload = token.slice(0, signatureAt);
+  const signature = base64UrlDecode(token.slice(signatureAt + 1));
   if (!signature) return null;
+
+  const epochAt = payload.lastIndexOf('.');
+  if (epochAt <= 0) return null;
+
+  const userId = payload.slice(0, epochAt);
+  const raw = payload.slice(epochAt + 1);
+  // `Number.parseInt` would accept `0abc`, which would then verify against a
+  // signature covering a different string — reject anything that is not exactly
+  // the digits we would have written.
+  if (!/^\d+$/.test(raw)) return null;
+  const tokenEpoch = Number(raw);
+  if (!Number.isSafeInteger(tokenEpoch)) return null;
 
   const valid = await crypto.subtle.verify(
     'HMAC',
     await keyFor(secret),
     signature as unknown as ArrayBuffer,
-    encoder.encode(userId)
+    encoder.encode(payload)
   );
-  return valid ? userId : null;
+  return valid ? { userId, tokenEpoch } : null;
 }
 
 function bearerFrom(header: string | undefined): string | null {
@@ -84,7 +123,7 @@ function bearerFrom(header: string | undefined): string | null {
  * deleted account has nothing left to read.
  */
 export const requireActiveAccount = createMiddleware<AppBindings>(async (c, next) => {
-  if (!(await getUser(c.env.REND_BUCKET, c.var.userId))) {
+  if (!(await getUser(c.env.XREND_BUCKET, c.var.userId))) {
     throw unauthorized('This account no longer exists.');
   }
   await next();

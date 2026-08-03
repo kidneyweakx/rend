@@ -2,6 +2,7 @@
 // directly, so the token plumbing lives in exactly one place.
 
 import {
+  AuthoredPostsResponseSchema,
   BlockListSchema,
   FeedResponseSchema,
   PostSchema,
@@ -9,6 +10,7 @@ import {
   SearchResponseSchema,
   SoftenResultSchema,
   TopicDirectoryResponseSchema,
+  type AuthoredPostsResponse,
   type CreatePostInput,
   type FeedResponse,
   type Post,
@@ -44,6 +46,28 @@ export async function fetchFeed({
   return apiRequest(`/v1/feed?${query.toString()}`, {
     token: token(),
     schema: FeedResponseSchema,
+    signal,
+  });
+}
+
+/**
+ * Everything the signed-in account has written, newest first.
+ *
+ * Not a feed call: no ranking, no night-snack filter, and posts that reports
+ * pulled from circulation are included with `hidden: true`. This is the only
+ * place their author can still reach them.
+ */
+export async function fetchMyPosts({
+  cursor,
+  limit = 20,
+  signal,
+}: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}): Promise<AuthoredPostsResponse> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor) query.set('cursor', cursor);
+
+  return apiRequest(`/v1/posts/mine?${query.toString()}`, {
+    token: token(),
+    schema: AuthoredPostsResponseSchema,
     signal,
   });
 }

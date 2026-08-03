@@ -7,7 +7,9 @@ import {
   hasFightSignal,
   isNightSnackTime,
 } from '@repo/core';
+import type { AuthoredPostsResponse } from '@repo/core';
 import { Hono } from 'hono';
+import * as v from 'valibot';
 import { softenerFor } from '../ai/softener';
 import type { AppBindings } from '../env';
 import { deleteActivity, noteActivity } from '../fediverse/actor';
@@ -17,9 +19,14 @@ import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http
 import { limitPostWrites, limitReactions } from '../middleware/rate-limit';
 import { requireActiveAccount, requireSession } from '../session';
 import { isPostId } from '../storage/keys';
-import { createPostId, deletePost, getPost, putPost } from '../storage/posts';
+import { createPostId, deletePost, getPost, getPosts, listAuthorPosts, putPost } from '../storage/posts';
 import type { StoredPost } from '../storage/posts';
-import { deleteReactionsFor, readReactions, setReaction } from '../storage/reactions';
+import {
+  deleteReactionsFor,
+  readReactions,
+  readReactionsFor,
+  setReaction,
+} from '../storage/reactions';
 import { linkTopics, unlinkTopics } from '../storage/topics';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
@@ -89,8 +96,8 @@ postRoutes.post('/', limitPostWrites, requireActiveAccount, validate('json', Cre
     remote: null,
   };
 
-  await putPost(c.env.REND_BUCKET, post);
-  await linkTopics(c.env.REND_BUCKET, post.id, topics, {
+  await putPost(c.env.XREND_BUCKET, post);
+  await linkTopics(c.env.XREND_BUCKET, post.id, topics, {
     heat: post.heat.score,
     category: post.category,
     createdAt,
@@ -101,21 +108,63 @@ postRoutes.post('/', limitPostWrites, requireActiveAccount, validate('json', Cre
   const config = fediverseConfig(c.env);
   if (config) {
     c.executionCtx.waitUntil(
-      deliverToFollowers(c.env.REND_BUCKET, config, post.authorId, noteActivity(config, post))
+      deliverToFollowers(c.env.XREND_BUCKET, config, post.authorId, noteActivity(config, post))
     );
   }
 
   return c.json(toWirePost(post), 201);
 });
 
+/** Query strings are strings; this is where they stop being strings. */
+const MinePageWireSchema = v.object({
+  cursor: v.optional(v.string()),
+  limit: v.optional(
+    v.pipe(v.string(), v.transform(Number), v.number(), v.integer(), v.minValue(1), v.maxValue(50))
+  ),
+});
+
+/**
+ * `GET /v1/posts/mine?cursor=&limit=`
+ *
+ * Everything the caller has written, newest first. Registered before `/:id`
+ * because Hono matches in order — though `isPostId('mine')` is false, so the
+ * wrong order would 400 rather than do something surprising.
+ *
+ * No ranking and no feed mode: this is a record of what you wrote, so it must
+ * not be filtered by the same rules that decide what is worth showing a
+ * stranger at 3am. Posts pulled from the feed by reports are here too — this is
+ * where their author can still read and delete them.
+ */
+postRoutes.get('/mine', validate('query', MinePageWireSchema), async (c) => {
+  const { cursor, limit = 20 } = c.req.valid('query');
+  const bucket = c.env.XREND_BUCKET;
+
+  const window = await listAuthorPosts(bucket, c.var.userId, limit, cursor);
+  // A link whose post is gone resolves to nothing and `getPosts` drops it. That
+  // is the only inconsistency this layout allows, and it is the harmless one.
+  const posts = await getPosts(bucket, window.postIds);
+  const reactions = await readReactionsFor(
+    bucket,
+    posts.map((post) => post.id),
+    c.var.userId
+  );
+
+  const body: AuthoredPostsResponse = {
+    posts: posts.map((post) => toWirePost(post, reactions.get(post.id))),
+    nextCursor: window.nextCursor,
+    generatedAt: Date.now(),
+  };
+  return c.json(body);
+});
+
 postRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.REND_BUCKET, id);
+  const post = await getPost(c.env.XREND_BUCKET, id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
 
-  const reactions = await readReactions(c.env.REND_BUCKET, id, c.var.userId);
+  const reactions = await readReactions(c.env.XREND_BUCKET, id, c.var.userId);
   return c.json(toWirePost(post, reactions));
 });
 
@@ -123,23 +172,23 @@ postRoutes.delete('/:id', requireActiveAccount, async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.REND_BUCKET, id);
+  const post = await getPost(c.env.XREND_BUCKET, id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
   if (post.authorId !== c.var.userId) throw forbidden('只能刪自己的貼文。');
 
   // Satellite records first, body last. If cleanup fails halfway the post is
   // still there, so retrying the delete finds it and picks up where it stopped —
   // deleting the body first would 404 the retry and orphan the leftovers.
-  await deleteReactionsFor(c.env.REND_BUCKET, id);
-  await unlinkTopics(c.env.REND_BUCKET, id, post.topics);
-  await deletePost(c.env.REND_BUCKET, id);
+  await deleteReactionsFor(c.env.XREND_BUCKET, id);
+  await unlinkTopics(c.env.XREND_BUCKET, id, post.topics);
+  await deletePost(c.env.XREND_BUCKET, post);
 
   // Tell the servers that received it. A delete that only happens locally leaves
   // the post live on every instance that copied it.
   const config = fediverseConfig(c.env);
   if (config && !post.remote) {
     c.executionCtx.waitUntil(
-      deliverToFollowers(c.env.REND_BUCKET, config, post.authorId, deleteActivity(config, post))
+      deliverToFollowers(c.env.XREND_BUCKET, config, post.authorId, deleteActivity(config, post))
     );
   }
 
@@ -154,10 +203,10 @@ postRoutes.put('/:id/reaction', limitReactions, requireActiveAccount, validate('
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.REND_BUCKET, id);
+  const post = await getPost(c.env.XREND_BUCKET, id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
 
-  await setReaction(c.env.REND_BUCKET, id, c.var.userId, c.req.valid('json').kind);
-  const reactions = await readReactions(c.env.REND_BUCKET, id, c.var.userId);
+  await setReaction(c.env.XREND_BUCKET, id, c.var.userId, c.req.valid('json').kind);
+  const reactions = await readReactions(c.env.XREND_BUCKET, id, c.var.userId);
   return c.json(toWirePost(post, reactions));
 });

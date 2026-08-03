@@ -50,7 +50,7 @@ moderationRoutes.post(
     const { postId, reason, note } = c.req.valid('json');
     if (!isPostId(postId)) throw badRequest('That is not a post id.');
 
-    const bucket = c.env.REND_BUCKET;
+    const bucket = c.env.XREND_BUCKET;
     const post = await getPost(bucket, postId);
     if (!post) throw notFound('這篇貼文已經飄走了。');
 
@@ -89,12 +89,12 @@ moderationRoutes.put('/blocks/:userId', requireActiveAccount, async (c) => {
   if (!blockedId) throw badRequest('That is not a user id.');
   if (blockedId === c.var.userId) throw badRequest('你沒辦法封鎖你自己。');
 
-  await blockUser(c.env.REND_BUCKET, c.var.userId, blockedId, Date.now());
+  await blockUser(c.env.XREND_BUCKET, c.var.userId, blockedId, Date.now());
   return c.body(null, 204);
 });
 
 moderationRoutes.delete('/blocks/:userId', requireActiveAccount, async (c) => {
-  await unblockUser(c.env.REND_BUCKET, c.var.userId, decodeURIComponent(c.req.param('userId')));
+  await unblockUser(c.env.XREND_BUCKET, c.var.userId, decodeURIComponent(c.req.param('userId')));
   return c.body(null, 204);
 });
 
@@ -110,7 +110,7 @@ function displayHandle(userId: string): string {
 }
 
 moderationRoutes.get('/blocks', async (c) => {
-  const blocks = await listBlocks(c.env.REND_BUCKET, c.var.userId);
+  const blocks = await listBlocks(c.env.XREND_BUCKET, c.var.userId);
   const body: BlockList = {
     blocked: blocks.map((block) => ({
       userId: block.blockedId,

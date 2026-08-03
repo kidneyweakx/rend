@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { signRequest, verifySignature } from '../src/fediverse/signature';
 
-const INBOX = 'https://rend.example/ap/inbox';
+const INBOX = 'https://xrend.example/ap/inbox';
 const KEY_ID = 'https://mastodon.social/users/someone#main-key';
 const ACTOR_ID = 'https://mastodon.social/users/someone';
 

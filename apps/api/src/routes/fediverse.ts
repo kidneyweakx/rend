@@ -31,7 +31,7 @@ import { getUser, userIdForUsername } from '../storage/users';
 
 export const fediverseRoutes = new Hono<AppBindings>();
 
-const ACTOR_SUMMARY = '在 rend 上軟爛。貼文都經過降溫。';
+const ACTOR_SUMMARY = '在 xrend 上軟爛。貼文都經過降溫。';
 
 /** JSON-LD needs the activity content type, not `application/json`. */
 function activityJson(body: unknown): Response {
@@ -40,7 +40,7 @@ function activityJson(body: unknown): Response {
   });
 }
 
-/** `GET /.well-known/webfinger?resource=acct:u123@rend.example` */
+/** `GET /.well-known/webfinger?resource=acct:u123@xrend.example` */
 fediverseRoutes.get('/.well-known/webfinger', async (c) => {
   const config = fediverseConfig(c.env);
   if (!config) throw notFound('Federation is not enabled on this instance.');
@@ -51,7 +51,7 @@ fediverseRoutes.get('/.well-known/webfinger', async (c) => {
     throw notFound('No account matches that resource.');
   }
 
-  const userId = await userIdForUsername(c.env.REND_BUCKET, match[1]);
+  const userId = await userIdForUsername(c.env.XREND_BUCKET, match[1]);
   if (!userId) throw notFound('No account matches that resource.');
 
   return new Response(
@@ -75,10 +75,10 @@ fediverseRoutes.get('/ap/users/:username', async (c) => {
   const config = fediverseConfig(c.env);
   if (!config) throw notFound('Federation is not enabled on this instance.');
 
-  const userId = await userIdForUsername(c.env.REND_BUCKET, c.req.param('username'));
+  const userId = await userIdForUsername(c.env.XREND_BUCKET, c.req.param('username'));
   if (!userId) throw notFound('No such actor.');
 
-  const { publicKeyPem } = await ensureKeyPair(c.env.REND_BUCKET, userId);
+  const { publicKeyPem } = await ensureKeyPair(c.env.XREND_BUCKET, userId);
   return activityJson(
     personActor(config, {
       userId,
@@ -93,7 +93,7 @@ fediverseRoutes.get('/ap/users/:username/followers', async (c) => {
   const config = fediverseConfig(c.env);
   if (!config) throw notFound('Federation is not enabled on this instance.');
 
-  const userId = await userIdForUsername(c.env.REND_BUCKET, c.req.param('username'));
+  const userId = await userIdForUsername(c.env.XREND_BUCKET, c.req.param('username'));
   if (!userId) throw notFound('No such actor.');
 
   const id = `${actorId(config, userId)}/followers`;
@@ -101,9 +101,9 @@ fediverseRoutes.get('/ap/users/:username/followers', async (c) => {
     '@context': 'https://www.w3.org/ns/activitystreams',
     id,
     type: 'OrderedCollection',
-    totalItems: await countFollowers(c.env.REND_BUCKET, userId),
+    totalItems: await countFollowers(c.env.XREND_BUCKET, userId),
     // Deliberately not enumerated. Who follows you is nobody else's business,
-    // and rend has no follower list in its own UI either.
+    // and xrend has no follower list in its own UI either.
     orderedItems: [],
   });
 });
@@ -116,7 +116,7 @@ fediverseRoutes.get('/ap/posts/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw notFound('No such note.');
 
-  const post = await getPost(c.env.REND_BUCKET, id);
+  const post = await getPost(c.env.XREND_BUCKET, id);
   // A post that came in over the fediverse is not ours to re-publish as our own
   // note — the original already has an id on its home server.
   if (!post || post.remote) throw notFound('No such note.');
@@ -166,7 +166,7 @@ async function handleInbox(c: Context<AppBindings>) {
     return c.json({ error: { code: 'forbidden', message: 'Actor does not match signature.' } }, 403);
   }
 
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
 
   switch (activity.type) {
     case 'Follow': {
@@ -222,7 +222,7 @@ async function handleInbox(c: Context<AppBindings>) {
       const post = await getPost(bucket, postId);
       // Only the account that wrote it may retract it.
       if (post?.remote && post.remote.objectId === target) {
-        await deletePost(bucket, postId);
+        await deletePost(bucket, post);
         await deleteReactionsFor(bucket, postId);
         await unlinkTopics(bucket, postId, post.topics ?? []);
       }
@@ -231,7 +231,7 @@ async function handleInbox(c: Context<AppBindings>) {
     }
 
     default:
-      // Everything else is accepted and ignored. rend has no replies, no boosts
+      // Everything else is accepted and ignored. xrend has no replies, no boosts
       // and no likes, so there is nothing for a Create, Announce or Like to do.
       return c.body(null, 202);
   }

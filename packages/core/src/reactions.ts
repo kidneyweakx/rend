@@ -1,4 +1,4 @@
-// rend has no likes and no reposts — nothing that can be weaponised into a
+// xrend has no likes and no reposts — nothing that can be weaponised into a
 // scoreboard or a dunk. Three reactions, all of them low-stakes.
 //
 // Display labels live in the app's i18n catalog, not here: this module is

@@ -1,9 +1,9 @@
-// Turning somebody else's fediverse post into a rend post.
+// Turning somebody else's fediverse post into a xrend post.
 //
-// This is the part that needs the most care, because it is the one place rend
+// This is the part that needs the most care, because it is the one place xrend
 // publishes words it did not receive from their author. Three rules:
 //
-//  1. **A hot post is not imported at all.** rend does not cool down an argument
+//  1. **A hot post is not imported at all.** xrend does not cool down an argument
 //     and repost it; it declines to carry it. Only calm and warm content comes
 //     in, and warm content gets the same cooler a local post would.
 //  2. **The original is always kept and always linked.** `originalText` holds the
@@ -48,7 +48,7 @@ export type IngestResult =
   | { ok: false; reason: IngestSkipReason };
 
 /**
- * rend's author id for a remote account.
+ * xrend's author id for a remote account.
  *
  * Namespaced so it can never collide with a local `u_<uuid>`, and stable per
  * remote handle so the ranker's author-rotation treats one remote poster as one

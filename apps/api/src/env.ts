@@ -1,6 +1,6 @@
 export interface Env {
   /** The single bucket. Key layout is documented in `storage/keys.ts`. */
-  REND_BUCKET: R2Bucket;
+  XREND_BUCKET: R2Bucket;
 
   /**
    * Native burst guards. Optional in the runtime type because unit tests and
@@ -22,7 +22,7 @@ export interface Env {
   GEMINI_API_KEY?: string;
 
   /**
-   * The public hostname this instance federates *out* as, e.g. `rend.example`.
+   * The public hostname this instance federates *out* as, e.g. `xrend.example`.
    *
    * Absent ⇒ every ActivityPub route returns 404. Federation is off rather than
    * half-on: an actor served under the wrong host is worse than no actor.
@@ -36,7 +36,7 @@ export interface Env {
    * JSON array of hashtag sources to pull public posts from, e.g.
    * `[{"host":"mastodon.social","tag":"caturday","category":"cat_calories"}]`
    *
-   * The operator declares which rend category a source maps to. Nothing here
+   * The operator declares which xrend category a source maps to. Nothing here
    * guesses a category from the content — see rule 8.
    */
   FEDIVERSE_TAG_SOURCES?: string;
@@ -65,7 +65,7 @@ export interface Env {
 
   /**
    * Fully-qualified Apple app ids for the Associated Domains file, comma
-   * separated: `ABCDE12345.gg.solidarity.rend`.
+   * separated: `ABCDE12345.gg.solidarity.xrend`.
    *
    * Deliberately separate from `APPLE_AUDIENCES`, which holds sign-in audiences
    * and may contain a Services ID — that is not an app id, and deriving one from

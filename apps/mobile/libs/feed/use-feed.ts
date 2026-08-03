@@ -9,7 +9,7 @@
 import type { FeedMode, Post } from '@repo/core';
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { ApiError, type ApiErrorCode } from '../api/client';
-import { fetchFeed } from '../api/rend';
+import { fetchFeed } from '../api/xrend';
 import { readFeedSync, writeFeedSync } from './feed-cache';
 
 export interface FeedState {

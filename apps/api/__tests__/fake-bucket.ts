@@ -1,6 +1,6 @@
 // A tiny in-memory stand-in for the R2 binding.
 //
-// Only the four operations rend actually uses, and only the parts of their
+// Only the four operations xrend actually uses, and only the parts of their
 // contracts it depends on: `list` returns keys in lexicographic order (which is
 // what the whole key layout leans on) and `include: ['customMetadata']` returns
 // the metadata.

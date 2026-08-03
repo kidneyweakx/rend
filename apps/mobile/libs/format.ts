@@ -1,6 +1,6 @@
 import type { TFunction } from './i18n';
 
-/** Relative time, coarse on purpose — rend has no reason to be precise about it. */
+/** Relative time, coarse on purpose — xrend has no reason to be precise about it. */
 export function relativeTime(t: TFunction, createdAt: number, now: number = Date.now()): string {
   const elapsed = Math.max(0, now - createdAt);
   const minutes = Math.floor(elapsed / 60_000);

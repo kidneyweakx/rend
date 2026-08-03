@@ -1,6 +1,6 @@
 // The auth wire contract.
 //
-// rend has two ways in and no passwords:
+// xrend has two ways in and no passwords:
 //
 //   passkey  the default. A platform authenticator, synced through iCloud
 //            Keychain or Google Password Manager, so a new device restores the

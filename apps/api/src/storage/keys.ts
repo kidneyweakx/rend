@@ -3,6 +3,7 @@
 //
 //   posts/<postId>.json          the post body
 //   reactions/<postId>/<userId>  zero-byte object, kind in customMetadata
+//   authors/<userId>/<postId>    zero-byte object, one per post written
 //   users/<userId>.json          the anonymous account
 //
 // A post id starts with an inverted, zero-padded timestamp, so
@@ -17,6 +18,7 @@ const TS_DIGITS = 14;
 
 export const POSTS_PREFIX = 'posts/';
 export const REACTIONS_PREFIX = 'reactions/';
+export const AUTHORS_PREFIX = 'authors/';
 export const USERS_PREFIX = 'users/';
 
 const POST_ID_RE = /^(\d{14})-([0-9a-f]{8})$/;
@@ -69,4 +71,39 @@ export function userIdFromReactionKey(key: string): string | null {
 
 export function userKey(userId: string): string {
   return `${USERS_PREFIX}${userId}.json`;
+}
+
+/**
+ * `authors/<userId>/` — every post one account wrote, newest first.
+ *
+ * Authorship is already in each post's customMetadata, so 「我的貼文」*could* be
+ * a filtered scan of `posts/` the way account deletion does it. The reason this
+ * index exists anyway is paging: a filtered scan runs out of page budget before
+ * it fills a screen for anyone whose posts are a small fraction of the archive,
+ * and the honest thing to render then is 「只找了最近 N 則」— which is a fine
+ * answer for search and a bad one for a list of your own writing.
+ *
+ * Written by `putPost`, so no creation path can forget to.
+ */
+export function authorPrefix(userId: string): string {
+  return `${AUTHORS_PREFIX}${userId}/`;
+}
+
+export function authorLinkKey(userId: string, postId: string): string {
+  return `${authorPrefix(userId)}${postId}`;
+}
+
+/**
+ * Split on the *last* slash, not the first: a federated author id is
+ * `remote:@someone@mastodon.social`, and while none seen so far contains a
+ * slash, the post id provably cannot — so counting from the right is the segment
+ * that is actually guaranteed.
+ */
+export function parseAuthorLinkKey(key: string): { userId: string; postId: string } | null {
+  if (!key.startsWith(AUTHORS_PREFIX)) return null;
+  const rest = key.slice(AUTHORS_PREFIX.length);
+  const slash = rest.lastIndexOf('/');
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  const postId = rest.slice(slash + 1);
+  return isPostId(postId) ? { userId: rest.slice(0, slash), postId } : null;
 }

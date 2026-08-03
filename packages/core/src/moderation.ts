@@ -2,11 +2,11 @@
 //
 // App Review guideline 1.2 requires user-generated content to have a filter, a
 // report mechanism with timely response, a way to block abusive users, and
-// published contact details. rend has the filter (the cooler and the category
+// published contact details. xrend has the filter (the cooler and the category
 // taxonomy); this file is the other two.
 //
 // The tone here is deliberately different from the rest of the app. Everywhere
-// else rend is unbothered — 「算了啦」, 「沒差」. Reporting is the one place where
+// else xrend is unbothered — 「算了啦」, 「沒差」. Reporting is the one place where
 // being cute would be a failure: somebody using this is not relaxed, and the
 // copy should not pretend they are.
 //

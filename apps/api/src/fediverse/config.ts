@@ -32,7 +32,7 @@ export function fediverseConfig(env: Env): FediverseConfig | null {
 /**
  * The ASCII username this account federates under.
  *
- * rend handles are Chinese (`軟爛的水豚#3a1f`) and `#` is not legal in a
+ * xrend handles are Chinese (`軟爛的水豚#3a1f`) and `#` is not legal in a
  * WebFinger acct: URI, so the wire name is derived from the user id instead and
  * the Chinese handle rides along as the actor's display `name`.
  */
@@ -44,7 +44,7 @@ export function actorId(config: FediverseConfig, userId: string): string {
   return `${config.origin}/ap/users/${preferredUsername(userId)}`;
 }
 
-/** `@u8d9b9551@rend.example` — what you type into Mastodon or Threads to follow. */
+/** `@u8d9b9551@xrend.example` — what you type into Mastodon or Threads to follow. */
 export function fediverseHandle(config: FediverseConfig, userId: string): string {
   return `@${preferredUsername(userId)}@${config.domain}`;
 }
@@ -84,7 +84,7 @@ export function tagSources(env: Env): TagSource[] {
     if (typeof host !== 'string' || !host.trim()) continue;
     if (typeof tag !== 'string' || !tag.trim()) continue;
     if (!isPostCategory(category)) {
-      console.error(`FEDIVERSE_TAG_SOURCES: "${String(category)}" is not a rend category.`);
+      console.error(`FEDIVERSE_TAG_SOURCES: "${String(category)}" is not a xrend category.`);
       continue;
     }
     sources.push({

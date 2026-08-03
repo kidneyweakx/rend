@@ -7,6 +7,7 @@
 // What has to go:
 //
 //   posts/<id>.json              everything they wrote
+//   authors/<userId>/<postId>    the index of it
 //   reactions/<postId>/<userId>  their reactions elsewhere, and every reaction
 //                                on their posts
 //   topics/<topic>/<postId>      their posts' topic links
@@ -29,7 +30,7 @@
 
 import { listCredentials } from '../storage/credentials';
 import { deleteBlocksInvolving } from '../storage/moderation';
-import { postIdFromKey, userKey } from '../storage/keys';
+import { authorPrefix, postIdFromKey, userKey } from '../storage/keys';
 import { parseTopicLinkKey } from '../storage/topics';
 import { userIdFromReactionKey } from '../storage/keys';
 import { preferredUsername } from '../fediverse/config';
@@ -118,6 +119,11 @@ export async function deleteAccount(
     return parsed ? postIds.has(parsed.postId) : false;
   });
 
+  // Their own prefix, so no predicate. Not counted separately in the summary:
+  // there is exactly one link per post, so it would report `posts` twice under
+  // a second name.
+  const authorLinks = await scan(bucket, authorPrefix(userId), () => true);
+
   const followers = await scan(bucket, `fediverse/followers/${userId}/`, () => true);
 
   // Blocks in both directions, and reports either filed by them or filed on
@@ -145,12 +151,17 @@ export async function deleteAccount(
   await deleteAll(bucket, topicLinks.keys);
   await deleteAll(bucket, reports.keys);
   await deleteAll(bucket, blocks);
+  await deleteAll(bucket, authorLinks.keys);
   await deleteAll(bucket, posts.keys);
   await deleteAll(bucket, followers.keys);
   await deleteAll(bucket, credentialKeys);
 
   const complete =
-    !posts.truncated && !reactions.truncated && !topicLinks.truncated && !reports.truncated;
+    !posts.truncated &&
+    !authorLinks.truncated &&
+    !reactions.truncated &&
+    !topicLinks.truncated &&
+    !reports.truncated;
 
   const summary: DeletionSummary = {
     complete,

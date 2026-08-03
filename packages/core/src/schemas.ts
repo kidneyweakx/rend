@@ -17,7 +17,7 @@ export const POST_MAX_LENGTH = 420;
 /**
  * How many recent posts a full-text search reads before giving up.
  *
- * R2 has no text index and rend is not going to pretend it does. Search reads a
+ * R2 has no text index and xrend is not going to pretend it does. Search reads a
  * bounded window of the newest posts and reports exactly how many in `scanned`,
  * with `scanTruncated` set when older posts existed that it never opened. A
  * result set that quietly stopped looking is a lie about what was searched.
@@ -86,7 +86,7 @@ export const AuthorSchema = v.object({
 export const TopicSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(TOPIC_MAX_LENGTH));
 
 /**
- * Where a post came from when it did not come from rend.
+ * Where a post came from when it did not come from xrend.
  *
  * Present on anything pulled in over ActivityPub. The card renders the host and
  * a link to the canonical post, because we cooled somebody else's words and they
@@ -121,8 +121,18 @@ export const PostSchema = v.object({
   viewerReaction: v.nullable(ReactionKindSchema),
   /** Federates out as ActivityPub `Hashtag` tags, unchanged. */
   topics: v.array(TopicSchema),
-  /** `null` for a post written in rend. */
+  /** `null` for a post written in xrend. */
   remote: v.nullable(RemoteOriginSchema),
+  /**
+   * True when reports pulled this post out of circulation.
+   *
+   * Always false in a feed, topic or search response — those never rank a hidden
+   * post, so there is nothing for the flag to be true about. It exists for
+   * 「我的貼文」, the one list that still shows them: drawing a hidden post there
+   * like any other would be telling its author their post is up when nobody
+   * else can see it.
+   */
+  hidden: v.boolean(),
 });
 
 export const CreatePostInputSchema = v.object({
@@ -166,6 +176,21 @@ export const FeedResponseSchema = v.object({
   generatedAt: v.pipe(v.number(), v.integer()),
 });
 
+/**
+ * 「我的貼文」.
+ *
+ * Deliberately not a `FeedResponse`: there is no ranker here and no feed mode.
+ * Reusing that shape would mean sending a `ranker` field describing something
+ * that never ran, and a `mode` the list does not obey — this is every post one
+ * account wrote, newest first, including the ones hidden by reports, because
+ * this is the only screen where their author can still reach them.
+ */
+export const AuthoredPostsResponseSchema = v.object({
+  posts: v.array(PostSchema),
+  nextCursor: v.nullable(v.string()),
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
 export const TopicSummarySchema = v.object({
   name: v.string(),
   /**
@@ -200,7 +225,7 @@ export const SessionSchema = v.object({
   userId: v.string(),
   handle: v.string(),
   token: v.string(),
-  /** `@u8d9b9551@rend.example` — how the fediverse addresses this account. */
+  /** `@u8d9b9551@xrend.example` — how the fediverse addresses this account. */
   fediverseHandle: v.nullable(v.string()),
   /**
    * Which credentials can reach this account. An account with only one is one
@@ -227,5 +252,6 @@ export type ReactInput = v.InferOutput<typeof ReactInputSchema>;
 export type SoftenInput = v.InferOutput<typeof SoftenInputSchema>;
 export type FeedQuery = v.InferOutput<typeof FeedQuerySchema>;
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>;
+export type AuthoredPostsResponse = v.InferOutput<typeof AuthoredPostsResponseSchema>;
 export type Session = v.InferOutput<typeof SessionSchema>;
 export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;

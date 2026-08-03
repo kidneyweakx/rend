@@ -1,0 +1,41 @@
+# The two commands CLAUDE.md tells every contributor to run before claiming
+# done, run by something that cannot forget.
+#
+# Deliberately no iOS build: that needs a macOS runner and real signing
+# credentials, and a check that only proves `tsc` and `bun test` ran is worth
+# more than a slow one that needs secrets before it can be green at all.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push makes the previous run's answer irrelevant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # No Node step: since the create-turbo scaffolding was dropped, the three
+      # remaining workspaces are core, api and mobile, and all six scripts are
+      # `tsc --noEmit` or `bun test`. Bun runs them itself.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Matches `packageManager` in the root package.json.
+          bun-version: 1.3.6
+
+      # --frozen-lockfile so a dependency that drifted from bun.lock fails here
+      # rather than quietly resolving to something nobody tested. `bunfig.toml`
+      # pins the hoisted linker, which Metro needs — see the note in that file.
+      - run: bun install --frozen-lockfile
+
+      - run: bun run check-types
+
+      - run: bun run test

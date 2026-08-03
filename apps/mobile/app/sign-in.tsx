@@ -80,7 +80,7 @@ export default function SignInScreen() {
       <View style={styles.hero}>
         <Text style={styles.emoji}>🫠</Text>
         <ThemedText variant="displayLarge" style={styles.centered}>
-          rend
+          xrend
         </ThemedText>
         <ThemedText variant="bodyMedium" tone="secondary" style={styles.centered}>
           {t('settings.slogan')}

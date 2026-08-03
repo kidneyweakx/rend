@@ -1,4 +1,4 @@
-// The only four things rend carries. There is no "news", no "discussion", no
+// The only four things xrend carries. There is no "news", no "discussion", no
 // "trending" — the taxonomy itself is the moderation policy.
 
 export const POST_CATEGORIES = ['cat_calories', 'food_treaty', 'useless_fact', 'soft_daily'] as const;

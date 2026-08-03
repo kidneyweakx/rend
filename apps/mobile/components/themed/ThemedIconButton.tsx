@@ -1,5 +1,12 @@
 import { memo, type ReactNode } from 'react';
-import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Pressable,
+  StyleSheet,
+  type AccessibilityRole,
+  type AccessibilityState,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Motion, Radius, Size } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
@@ -16,6 +23,10 @@ export interface ThemedIconButtonProps {
   size?: number;
   disabled?: boolean;
   haptic?: ButtonHaptic;
+  color?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityState?: AccessibilityState;
+  onLongPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -28,6 +39,10 @@ function ThemedIconButtonComponent({
   size = Size.minTouchTarget,
   disabled = false,
   haptic = 'tap',
+  color,
+  accessibilityRole = 'button',
+  accessibilityState,
+  onLongPress,
   style,
   testID,
 }: ThemedIconButtonProps) {
@@ -41,7 +56,8 @@ function ThemedIconButtonComponent({
       : variant === 'filled'
         ? theme.background.tertiary
         : 'transparent';
-  const iconColor = variant === 'accent' ? readableTextOn(theme.accent) : theme.text.secondary;
+  const iconColor =
+    color ?? (variant === 'accent' ? readableTextOn(theme.accent) : theme.text.secondary);
 
   return (
     <Animated.View style={[animatedStyle, style]}>
@@ -54,6 +70,7 @@ function ThemedIconButtonComponent({
           else if (haptic === 'warning') hapticsBridge.warning();
           onPress?.();
         }}
+        onLongPress={onLongPress}
         onPressIn={() => {
           if (!disabled) scale.value = withSpring(0.94, Motion.spring);
         }}
@@ -61,9 +78,9 @@ function ThemedIconButtonComponent({
           scale.value = withSpring(1, Motion.spring);
         }}
         disabled={disabled}
-        accessibilityRole="button"
+        accessibilityRole={accessibilityRole}
         accessibilityLabel={accessibilityLabel}
-        accessibilityState={{ disabled }}
+        accessibilityState={{ ...accessibilityState, disabled }}
         testID={testID}
         style={({ pressed }) => [
           styles.base,

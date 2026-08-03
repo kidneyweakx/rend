@@ -189,7 +189,7 @@ export async function signInWithPasskey(): Promise<Session> {
  * Sign in with Apple.
  *
  * Only the identity token is sent on. We do not request name or email scopes —
- * rend has no use for either, and not asking is simpler than promising not to
+ * xrend has no use for either, and not asking is simpler than promising not to
  * keep them.
  */
 export async function signInWithApple(): Promise<Session> {

@@ -1,4 +1,4 @@
-// Anonymous handles. rend has no profiles, no follower counts and no real
+// Anonymous handles. xrend has no profiles, no follower counts and no real
 // names — an account is a device and a soft nickname.
 //
 // Derived deterministically from the user id so the same account always renders

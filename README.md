@@ -1,6 +1,6 @@
-# rend（軟）
+# xrend（軟）
 
-> 「Threads 太脆容易碎，來 rend 這裡軟爛一下。」
+> 「Threads 太脆容易碎，來 xrend 這裡軟爛一下。」
 
 Threads 的反面。一個刻意做得很難吵架的社群 App：
 
@@ -11,7 +11,7 @@ Threads 的反面。一個刻意做得很難吵架的社群 App：
 - **防捲機制。** 連續滑 15 分鐘，畫面變成滿版水豚：「你已經看夠多和平訊息了，現在去喝杯水或伸展一下。」
 - **推薦不看互動數。** 排序只有「軟度」和「新鮮度」，加上分類與作者輪替。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西。
 - **話題不是熱門榜。** 有 `#標籤`，但目錄叫「最軟的話題」，按平靜程度排 —— 越吵的話題排越後面。標籤本身也要過降溫器，而且零容忍：`#認知作戰` 根本建不起來。
-- **聯邦宇宙。** rend 是一個 ActivityPub 伺服器。Mastodon、有開聯邦的 Threads 都可以直接追蹤你；cron 也會從設定好的 hashtag 拉公開貼文進來，所以新站台第一天就有東西可以滑。
+- **聯邦宇宙。** xrend 是一個 ActivityPub 伺服器。Mastodon、有開聯邦的 Threads 都可以直接追蹤你；cron 也會從設定好的 hashtag 拉公開貼文進來，所以新站台第一天就有東西可以滑。
 
 產品構想在 [`spec.md`](./spec.md)，工程規則在 [`CLAUDE.md`](./CLAUDE.md)。
 
@@ -53,7 +53,7 @@ DEV_AUTH_SECRET=local-dev-only bun run seed
 部署前：
 
 ```bash
-bunx wrangler r2 bucket create rend
+bunx wrangler r2 bucket create xrend
 bunx wrangler secret put SESSION_SECRET
 bunx wrangler deploy
 ```
@@ -107,7 +107,7 @@ bun run test
 
 要跑起來需要：
 
-1. `app.json` 的 `ios.associatedDomains` 改成 `webcredentials:<你的網域>`（現在是 `rend.example` 佔位）
+1. `app.json` 的 `ios.associatedDomains` 改成 `webcredentials:<你的網域>`（現在是 `xrend.example` 佔位）
 2. 那個網域用真 HTTPS 提供 `/.well-known/apple-app-site-association`，裡面有 `webcredentials` 區塊
 3. API 的 `WEBAUTHN_RP_ID` 設同一個網域，`APPLE_AUDIENCES` 設 bundle id
 

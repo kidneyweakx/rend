@@ -55,7 +55,7 @@ function parseExclude(raw: string | undefined): Set<string> {
  */
 feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
   const { cursor, limit = 20, exclude } = c.req.valid('query');
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
   const now = new Date();
   const mode = feedModeAt(now);
 

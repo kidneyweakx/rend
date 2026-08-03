@@ -16,7 +16,7 @@ import {
 } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
-import { fetchTopics, search } from '../../libs/api/rend';
+import { fetchTopics, search } from '../../libs/api/xrend';
 import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { useShowOriginals } from '../../libs/prefs';

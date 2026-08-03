@@ -30,7 +30,7 @@ import {
 import { Radius, Spacing, Typography, bottomPad } from '../constants/DesignSystem';
 import { useTheme } from '../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../libs/api/client';
-import { createPost, softenDraft } from '../libs/api/rend';
+import { createPost, softenDraft } from '../libs/api/xrend';
 import { readFeedSync } from '../libs/feed/feed-cache';
 import { invalidateFeed } from '../libs/feed/use-feed';
 import { useT, type TranslationKey } from '../libs/i18n';

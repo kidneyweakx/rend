@@ -10,7 +10,7 @@ export function toWirePost(stored: StoredPost, reactions?: PostReactions): Post 
   return {
     id: stored.id,
     // A federated post keeps its real author handle — we do not relabel someone
-    // else's writing with a rend nickname.
+    // else's writing with a xrend nickname.
     author: stored.remote
       ? { id: stored.authorId, handle: stored.remote.handle }
       : authorOf(stored.authorId),
@@ -24,5 +24,6 @@ export function toWirePost(stored: StoredPost, reactions?: PostReactions): Post 
     viewerReaction: viewer,
     topics: stored.topics ?? [],
     remote: stored.remote ?? null,
+    hidden: stored.hiddenAt != null,
   };
 }

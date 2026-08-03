@@ -18,10 +18,10 @@ export const sessionRoutes = new Hono<AppBindings>();
  */
 sessionRoutes.get('/', requireSession, async (c) => {
   const userId = c.var.userId;
-  const user = await getUser(c.env.REND_BUCKET, userId);
+  const user = await getUser(c.env.XREND_BUCKET, userId);
   if (!user) throw notFound('This account no longer exists.');
 
-  const credentials = await listCredentials(c.env.REND_BUCKET, userId);
+  const credentials = await listCredentials(c.env.XREND_BUCKET, userId);
   return c.json({
     userId,
     handle: handleFor(userId),

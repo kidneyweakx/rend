@@ -4,7 +4,7 @@
 // `keyof typeof zhHant`: `t('feed.titel')` is a compile error, with no codegen
 // step and no recursive type to maintain.
 //
-// zh-Hant is the source of truth. rend is a Taiwanese app; English is the
+// zh-Hant is the source of truth. xrend is a Taiwanese app; English is the
 // translation, not the other way round. Missing English keys fall back to
 // zh-Hant with a dev warning rather than rendering the raw key.
 

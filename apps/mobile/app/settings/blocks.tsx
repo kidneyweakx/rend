@@ -7,7 +7,7 @@ import { ThemedText } from '../../components/themed';
 import { Spacing, bottomPad } from '../../constants/DesignSystem';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
-import { fetchBlocks, unblockAuthor } from '../../libs/api/rend';
+import { fetchBlocks, unblockAuthor } from '../../libs/api/xrend';
 import { useT, type TranslationKey } from '../../libs/i18n';
 
 /**

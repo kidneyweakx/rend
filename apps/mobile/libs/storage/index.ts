@@ -1,8 +1,8 @@
 // MMKV, split into two instances on purpose:
 //
-//   rend.prefs  the session token and the user's choices — clearing the cache
+//   xrend.prefs  the session token and the user's choices — clearing the cache
 //               must never log anyone out
-//   rend.cache  the feed snapshot and the compose draft — safe to wipe
+//   xrend.cache  the feed snapshot and the compose draft — safe to wipe
 //
 // MMKV is synchronous, which is the whole reason rule 10 is achievable here:
 // a screen can seed `useState` from the last snapshot inside the initialiser and
@@ -14,8 +14,8 @@
 import { createMMKV, type MMKV } from 'react-native-mmkv';
 import * as v from 'valibot';
 
-export const prefs: MMKV = createMMKV({ id: 'rend.prefs' });
-export const cache: MMKV = createMMKV({ id: 'rend.cache' });
+export const prefs: MMKV = createMMKV({ id: 'xrend.prefs' });
+export const cache: MMKV = createMMKV({ id: 'xrend.cache' });
 
 export function readString(store: MMKV, key: string): string | null {
   return store.getString(key) ?? null;

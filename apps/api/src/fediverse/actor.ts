@@ -1,11 +1,11 @@
-// The JSON-LD documents rend serves to other ActivityPub servers.
+// The JSON-LD documents xrend serves to other ActivityPub servers.
 //
-// A Mastodon or Threads user who follows `@u8d9b9551@rend.example` fetches the
+// A Mastodon or Threads user who follows `@u8d9b9551@xrend.example` fetches the
 // Person here, then receives `Create(Note)` activities built by `noteActivity`.
 //
 // One thing worth being explicit about: the Note carries `post.text`, which is
-// the *cooled* text, because that is what rend published. `post.originalText` is
-// not federated — the author asked rend to publish the cooled version, and
+// the *cooled* text, because that is what xrend published. `post.originalText` is
+// not federated — the author asked xrend to publish the cooled version, and
 // shipping the pre-cooling draft to other servers would undo that choice.
 
 import type { StoredPost } from '../storage/posts';
@@ -78,7 +78,7 @@ export function noteObject(
     url: noteId(config, post.id),
     to: [PUBLIC_AUDIENCE],
     cc: [`${author}/followers`],
-    // rend topics are ActivityPub hashtags, unchanged.
+    // xrend topics are ActivityPub hashtags, unchanged.
     tag: post.topics.map((topic) => ({
       type: 'Hashtag',
       href: `${config.origin}/topics/${encodeURIComponent(topic)}`,

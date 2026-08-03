@@ -1,5 +1,5 @@
 // Per-actor RSA keys. ActivityPub servers authenticate each other with HTTP
-// Signatures, so every rend account that federates needs a keypair.
+// Signatures, so every xrend account that federates needs a keypair.
 //
 // Generated lazily on first use and stored at `fediverse/keys/<userId>.json`.
 // The private key never leaves the Worker: it is only ever imported to sign an
@@ -106,7 +106,7 @@ export async function importPublicKey(publicKeyPem: string): Promise<CryptoKey> 
   );
 }
 
-/** `https://rend.example/ap/users/u123#main-key` — the keyId other servers cite. */
+/** `https://xrend.example/ap/users/u123#main-key` — the keyId other servers cite. */
 export function keyIdFor(origin: string, userId: string): string {
   return `${origin}/ap/users/${preferredUsername(userId)}#main-key`;
 }

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
 import { IconSize, Radius, Size, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
-import { blockAuthor, deletePost, reportPost } from '../../libs/api/rend';
+import { blockAuthor, deletePost, reportPost } from '../../libs/api/xrend';
 import { useT, type TranslationKey } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedButton, ThemedIconButton, ThemedText } from '../themed';

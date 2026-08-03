@@ -34,7 +34,7 @@ accountRoutes.delete('/', async (c) => {
     // Awaited, not `waitUntil`: the key is about to be deleted, so this has to
     // be signed and sent before the deletion runs, not after the response.
     await deliverToFollowers(
-      c.env.REND_BUCKET,
+      c.env.XREND_BUCKET,
       config,
       userId,
       deleteActorActivity(config, userId)
@@ -44,6 +44,6 @@ accountRoutes.delete('/', async (c) => {
     });
   }
 
-  const summary = await deleteAccount(c.env.REND_BUCKET, userId);
+  const summary = await deleteAccount(c.env.XREND_BUCKET, userId);
   return c.json(summary, summary.complete ? 200 : 202);
 });

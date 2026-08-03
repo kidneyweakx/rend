@@ -1,21 +1,21 @@
 {
   "expo": {
-    "name": "rend",
-    "slug": "rend",
+    "name": "xrend",
+    "slug": "xrend",
     "version": "0.1.0",
-    "scheme": "rend",
+    "scheme": "xrend",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "gg.solidarity.rend",
+      "bundleIdentifier": "gg.solidarity.xrend",
       "usesAppleSignIn": true,
-      "associatedDomains": ["webcredentials:rend.example"]
+      "associatedDomains": ["webcredentials:xrend.example"]
     },
     "android": {
-      "package": "gg.solidarity.rend",
+      "package": "gg.solidarity.xrend",
       "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
         "backgroundColor": "#F4EDE4",

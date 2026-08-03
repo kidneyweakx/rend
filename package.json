@@ -1,5 +1,5 @@
 {
-  "name": "rend",
+  "name": "xrend",
   "private": true,
   "scripts": {
     "dev": "bun run --filter '*' dev",

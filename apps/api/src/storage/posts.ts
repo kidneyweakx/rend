@@ -1,6 +1,14 @@
 import type { HeatReport, PostCategory, RemoteOrigin } from '@repo/core';
 import { isPostCategory } from '@repo/core';
-import { POSTS_PREFIX, newPostId, postIdFromKey, postKey } from './keys';
+import {
+  POSTS_PREFIX,
+  authorLinkKey,
+  authorPrefix,
+  newPostId,
+  parseAuthorLinkKey,
+  postIdFromKey,
+  postKey,
+} from './keys';
 
 /** What actually sits in R2 under `posts/<id>.json`. */
 export interface StoredPost {
@@ -83,11 +91,24 @@ function toCandidate(id: string, meta: Record<string, string> | undefined): Post
   return { id, category, heat, authorId, createdAt };
 }
 
+/**
+ * Write the post and its author link together.
+ *
+ * The link is written here rather than by each caller so that no path which
+ * creates a post — the composer, the fediverse ingest — can forget it and leave
+ * a post that exists in the feed but not in its own author's list. Rewriting the
+ * same key is idempotent, so `hidePost` coming back through here is harmless.
+ */
 export async function putPost(bucket: R2Bucket, post: StoredPost): Promise<void> {
-  await bucket.put(postKey(post.id), JSON.stringify(post), {
-    httpMetadata: { contentType: 'application/json' },
-    customMetadata: toMeta(post),
-  });
+  await Promise.all([
+    bucket.put(postKey(post.id), JSON.stringify(post), {
+      httpMetadata: { contentType: 'application/json' },
+      customMetadata: toMeta(post),
+    }),
+    // Zero-byte: the id carries the timestamp and the body is one GET away, so
+    // there is nothing to duplicate here and nothing to keep in sync.
+    bucket.put(authorLinkKey(post.authorId, post.id), ''),
+  ]);
 }
 
 /**
@@ -134,8 +155,54 @@ export async function getPosts(bucket: R2Bucket, ids: readonly string[]): Promis
   return settled.filter((post): post is StoredPost => post !== null);
 }
 
-export async function deletePost(bucket: R2Bucket, postId: string): Promise<void> {
-  await bucket.delete(postKey(postId));
+/**
+ * Takes the post, not the id, because the author link cannot be derived from an
+ * id alone — and looking the post up again just to find its author is a read
+ * every caller has already done.
+ */
+export async function deletePost(bucket: R2Bucket, post: StoredPost): Promise<void> {
+  // Link first: a run that dies between the two leaves a link pointing at a
+  // post that is gone, which `listAuthorPosts` drops silently. The other order
+  // leaves a live post nobody can find in their own list.
+  await bucket.delete(authorLinkKey(post.authorId, post.id));
+  await bucket.delete(postKey(post.id));
+}
+
+export interface AuthorPostWindow {
+  postIds: string[];
+  /** Feed back as `cursor`. `null` when this author has nothing older. */
+  nextCursor: string | null;
+}
+
+/**
+ * One account's posts, newest first.
+ *
+ * A single `list` per page with no filtering, because the prefix already *is*
+ * the filter — unlike the feed's candidate scan, this cannot run out of budget
+ * partway and have to admit it only looked at some of them.
+ *
+ * Hidden posts are included on purpose: this is the only place their author can
+ * still see and delete them.
+ */
+export async function listAuthorPosts(
+  bucket: R2Bucket,
+  userId: string,
+  wanted: number,
+  cursor?: string
+): Promise<AuthorPostWindow> {
+  const listed: R2Objects = await bucket.list({
+    prefix: authorPrefix(userId),
+    limit: Math.min(1000, Math.max(1, wanted)),
+    cursor,
+  });
+
+  const postIds: string[] = [];
+  for (const object of listed.objects) {
+    const parsed = parseAuthorLinkKey(object.key);
+    if (parsed) postIds.push(parsed.postId);
+  }
+
+  return { postIds, nextCursor: listed.truncated ? listed.cursor : null };
 }
 
 export function createPostId(createdAt: number): string {

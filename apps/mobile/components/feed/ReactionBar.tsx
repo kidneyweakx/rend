@@ -3,7 +3,7 @@ import { memo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Motion, Radius, Spacing, Typography } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
-import { reactToPost } from '../../libs/api/rend';
+import { reactToPost } from '../../libs/api/xrend';
 import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedText } from '../themed';

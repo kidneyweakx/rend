@@ -11,10 +11,10 @@ import { ThemedText } from '../themed';
 /**
  * The strip on a post that arrived over ActivityPub.
  *
- * Non-negotiable on any federated post: rend cooled somebody else's sentence, so
+ * Non-negotiable on any federated post: xrend cooled somebody else's sentence, so
  * the card has to say where it came from and put the canonical original one tap
  * away. A remote post that looked native would be passing off an edited version
- * of someone's writing as a rend post.
+ * of someone's writing as a xrend post.
  */
 function RemoteAttributionComponent({ remote }: { remote: RemoteOrigin }) {
   const t = useT();

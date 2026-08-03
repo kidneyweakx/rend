@@ -2,7 +2,7 @@
 // because every one of them has to react when the user changes theme or mode.
 // See rule 4 in CLAUDE.md.
 //
-// The radii are deliberately larger than an iOS app would normally use. rend is
+// The radii are deliberately larger than an iOS app would normally use. xrend is
 // 軟; nothing on screen should have a corner you could cut yourself on.
 
 import { Platform } from 'react-native';
@@ -59,12 +59,38 @@ export function bottomPad(insets: { bottom: number }): number {
   return Math.max(insets.bottom, 0) + Size.minBottomClearance;
 }
 
-export const TabBar = {
-  height: 60,
-  iconSize: 22,
-  labelSize: 10,
-  itemGap: 4,
+/**
+ * The tab bar floats: a pill holding the three tabs, and a separate circular
+ * compose button beside it. Both sit above the content rather than sitting on a
+ * bar the content stops at, which is why every scroll container has to pad for
+ * them explicitly — see `tabBarBottomPad()`.
+ *
+ * `fallbackBottom` is for devices with no home indicator (`inset.bottom === 0`).
+ * Without it the pill would touch the bottom edge of the screen.
+ */
+export const FloatingTabBar = {
+  height: 56,
+  fabSize: 56,
+  iconSize: 20,
+  maxWidth: 343,
+  pillPaddingHorizontal: 24,
+  gap: Spacing.lg,
+  fallbackBottom: 23,
 } as const;
+
+/**
+ * Bottom padding for content scrolling behind the floating tab bar.
+ *
+ * `bottomPad()` alone is not enough here — that only clears the home indicator,
+ * and the pill sits on top of it. Anything using a plain `bottomPad()` under
+ * the floating bar ends with its last row hidden behind the pill.
+ */
+export function tabBarBottomPad(insets: { bottom: number }): number {
+  return (
+    bottomPad({ bottom: Math.max(insets.bottom, FloatingTabBar.fallbackBottom) }) +
+    FloatingTabBar.height
+  );
+}
 
 export const FontFamily = {
   rounded: Platform.select({
@@ -202,7 +228,7 @@ export const Shadow = {
     }),
 } as const;
 
-/** Nothing in rend snaps. Springs are slow and slightly over-damped. */
+/** Nothing in xrend snaps. Springs are slow and slightly over-damped. */
 export const Motion = {
   spring: { damping: 22, stiffness: 190, mass: 0.9 },
   springSoft: { damping: 26, stiffness: 120, mass: 1 },

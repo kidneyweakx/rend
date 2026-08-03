@@ -100,6 +100,7 @@
   "post.openOriginal": "Open the original",
 
   "post.menu": "More",
+  "post.hidden": "Hidden after reports — only you can see this",
 
   "report.action": "Report this",
   "report.reason.title": "Why are you reporting it?",
@@ -123,6 +124,10 @@
   "blocks.title": "Blocked",
   "blocks.empty": "You have not blocked anyone",
   "blocks.unblock": "Unblock",
+  "myPosts.title": "Your posts",
+  "myPosts.subtitle": "Everything you have written",
+  "myPosts.empty.title": "You have not posted yet",
+  "myPosts.empty.body": "Whatever you post stays here, and you can delete it any time",
 
   "reaction.sip": "Sip",
   "reaction.melt": "Melting",

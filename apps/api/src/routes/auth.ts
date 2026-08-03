@@ -82,7 +82,7 @@ async function sessionFor(env: Env, userId: string): Promise<Session> {
     handle: handleFor(userId),
     token: await issueToken(env.SESSION_SECRET, userId),
     fediverseHandle: fediverseHandleFor(env, userId),
-    authMethods: await methodsFor(env.REND_BUCKET, userId),
+    authMethods: await methodsFor(env.XREND_BUCKET, userId),
   };
 }
 
@@ -98,10 +98,10 @@ authRoutes.post('/passkey/register/options', async (c) => {
   const existingUser = await currentUserId(c.env, c.req.header('authorization'));
 
   const userId = existingUser ?? `u_${crypto.randomUUID()}`;
-  const existing = existingUser ? await listCredentials(c.env.REND_BUCKET, existingUser) : [];
+  const existing = existingUser ? await listCredentials(c.env.XREND_BUCKET, existingUser) : [];
 
   const ceremony = await startRegistration(
-    c.env.REND_BUCKET,
+    c.env.XREND_BUCKET,
     config,
     userId,
     existing,
@@ -124,7 +124,7 @@ authRoutes.post(
     const challenge = readChallengeFromClientData(expected);
     if (!challenge) throw badRequest('That response carries no challenge.');
 
-    const stored = await takeChallenge(c.env.REND_BUCKET, challenge, Date.now());
+    const stored = await takeChallenge(c.env.XREND_BUCKET, challenge, Date.now());
     if (!stored || stored.purpose !== 'register' || !stored.userId) throw REJECTED();
 
     const verified = await finishRegistration(config, response, stored.challenge);
@@ -133,11 +133,11 @@ authRoutes.post(
     const now = Date.now();
     // Created only now that a real authenticator has answered — an abandoned
     // ceremony leaves nothing behind.
-    if (!(await getUser(c.env.REND_BUCKET, stored.userId))) {
-      await createUser(c.env.REND_BUCKET, now, stored.userId);
+    if (!(await getUser(c.env.XREND_BUCKET, stored.userId))) {
+      await createUser(c.env.XREND_BUCKET, now, stored.userId);
     }
 
-    await putPasskey(c.env.REND_BUCKET, {
+    await putPasskey(c.env.XREND_BUCKET, {
       credentialId: verified.credentialId,
       userId: stored.userId,
       publicKey: verified.publicKey,
@@ -153,7 +153,7 @@ authRoutes.post(
 
 authRoutes.post('/passkey/login/options', async (c) => {
   const config = requireWebAuthn(c.env);
-  return c.json({ options: await startLogin(c.env.REND_BUCKET, config, Date.now()) });
+  return c.json({ options: await startLogin(c.env.XREND_BUCKET, config, Date.now()) });
 });
 
 authRoutes.post('/passkey/login/verify', validate('json', PasskeyLoginInputSchema), async (c) => {
@@ -168,16 +168,16 @@ authRoutes.post('/passkey/login/verify', validate('json', PasskeyLoginInputSchem
   const challenge = readChallengeFromClientData(clientDataJSON);
   if (!challenge) throw badRequest('That response carries no challenge.');
 
-  const stored = await takeChallenge(c.env.REND_BUCKET, challenge, Date.now());
+  const stored = await takeChallenge(c.env.XREND_BUCKET, challenge, Date.now());
   if (!stored || stored.purpose !== 'login') throw REJECTED();
 
-  const passkey = await getPasskey(c.env.REND_BUCKET, response.id);
+  const passkey = await getPasskey(c.env.XREND_BUCKET, response.id);
   if (!passkey) throw REJECTED();
 
   const counter = await finishLogin(config, response, stored.challenge, passkey);
   if (counter === null) throw REJECTED();
 
-  await updatePasskeyCounter(c.env.REND_BUCKET, passkey, counter);
+  await updatePasskeyCounter(c.env.XREND_BUCKET, passkey, counter);
   return c.json(await sessionFor(c.env, passkey.userId));
 });
 
@@ -194,7 +194,7 @@ authRoutes.post('/apple', validate('json', AppleLoginInputSchema), async (c) => 
   const identity = await verifyAppleIdentityToken(c.req.valid('json').identityToken, config);
   if (!identity) throw REJECTED();
 
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
   const now = Date.now();
   const linked = await getAppleLink(bucket, identity.subject);
   const signedInAs = await currentUserId(c.env, c.req.header('authorization'));
@@ -240,8 +240,8 @@ authRoutes.post('/dev', async (c) => {
   const slot = typeof body.as === 'string' && body.as.trim() ? body.as.trim() : 'default';
   const userId = await devUserId(slot);
 
-  if (!(await getUser(c.env.REND_BUCKET, userId))) {
-    await createUser(c.env.REND_BUCKET, Date.now(), userId);
+  if (!(await getUser(c.env.XREND_BUCKET, userId))) {
+    await createUser(c.env.XREND_BUCKET, Date.now(), userId);
   }
   return c.json(await sessionFor(c.env, userId));
 });
@@ -256,7 +256,7 @@ async function devUserId(slot: string): Promise<string> {
 }
 
 authRoutes.get('/credentials', requireSession, async (c) => {
-  const entries = await listCredentials(c.env.REND_BUCKET, c.var.userId);
+  const entries = await listCredentials(c.env.XREND_BUCKET, c.var.userId);
   const body: AuthCredentialList = {
     credentials: entries.map((entry) => ({
       id: entry.id,
@@ -272,7 +272,7 @@ authRoutes.get('/credentials', requireSession, async (c) => {
 });
 
 authRoutes.delete('/credentials/:id', requireSession, async (c) => {
-  const bucket = c.env.REND_BUCKET;
+  const bucket = c.env.XREND_BUCKET;
   const userId = c.var.userId;
   const id = decodeURIComponent(c.req.param('id'));
 

@@ -100,6 +100,7 @@
   "post.openOriginal": "看原始貼文",
 
   "post.menu": "更多",
+  "post.hidden": "被檢舉後收起來了，只有你看得到",
 
   "report.action": "檢舉這則",
   "report.reason.title": "為什麼檢舉？",
@@ -123,6 +124,10 @@
   "blocks.title": "封鎖名單",
   "blocks.empty": "還沒有封鎖任何人",
   "blocks.unblock": "解除封鎖",
+  "myPosts.title": "我的貼文",
+  "myPosts.subtitle": "你寫過的每一則",
+  "myPosts.empty.title": "你還沒發過東西",
+  "myPosts.empty.body": "發了之後都會留在這裡，想刪隨時可以",
 
   "reaction.sip": "喝一口",
   "reaction.melt": "融化了",
@@ -181,7 +186,7 @@
   "settings.cacheCleared": "清掉了",
   "settings.about": "關於",
   "settings.about.version": "版本",
-  "settings.slogan": "Threads 太脆容易碎，來 rend 這裡軟爛一下。",
+  "settings.slogan": "Threads 太脆容易碎，來 xrend 這裡軟爛一下。",
 
   "auth.passkey.create": "用 Passkey 開一個帳號",
   "auth.passkey.signIn": "我已經有 Passkey 了",

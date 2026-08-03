@@ -40,7 +40,7 @@ function certFingerprints(env: Env): string[] {
  * `GET /.well-known/apple-app-site-association`
  *
  * Must be served as JSON, over HTTPS, with no redirect and no authentication.
- * Only the `webcredentials` section is present — rend has no universal links, so
+ * Only the `webcredentials` section is present — xrend has no universal links, so
  * claiming `applinks` would be asserting something untrue about which URLs the
  * app handles.
  */

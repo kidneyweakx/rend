@@ -76,7 +76,7 @@ export async function startRegistration(
     userID: utf8Bytes(userId),
     userName: handleFor(userId),
     userDisplayName: handleFor(userId),
-    // rend never verifies attestation, so asking for it would only collect
+    // xrend never verifies attestation, so asking for it would only collect
     // hardware identifiers we have no use for.
     attestationType: 'none',
     authenticatorSelection: {

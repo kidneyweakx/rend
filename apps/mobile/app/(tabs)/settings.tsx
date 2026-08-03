@@ -67,6 +67,12 @@ export default function SettingsScreen() {
           trailing="none"
         />
         <SettingsRow
+          icon="document-text-outline"
+          label={t('myPosts.title')}
+          description={t('myPosts.subtitle')}
+          onPress={() => router.push('/settings/my-posts')}
+        />
+        <SettingsRow
           icon="key-outline"
           label={t('settings.security')}
           description={

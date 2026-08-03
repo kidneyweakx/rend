@@ -1,5 +1,5 @@
-// 話題 — rend's answer to Threads topics, and the same thing an ActivityPub
-// hashtag is, so a rend topic federates out as a `Hashtag` tag unchanged.
+// 話題 — xrend's answer to Threads topics, and the same thing an ActivityPub
+// hashtag is, so a xrend topic federates out as a `Hashtag` tag unchanged.
 //
 // Same idea as Threads (a tag you can follow a conversation through), opposite
 // incentive. Two rules keep it from turning into a trending board:

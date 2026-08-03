@@ -4,7 +4,7 @@
 // Sources are hashtag timelines declared by the operator in
 // `FEDIVERSE_TAG_SOURCES`, read through the Mastodon public API — the same
 // endpoint any fediverse client uses, no auth, public posts only. Each source
-// declares which rend category it maps to; nothing here guesses.
+// declares which xrend category it maps to; nothing here guesses.
 //
 // Everything goes through `ingestNote`, which refuses hot posts outright, cools
 // warm ones, and always keeps the author's original text and a link to the
@@ -75,7 +75,7 @@ function eligible(status: MastodonStatus): IngestSkipReason | null {
   if (status.reblog) return 'boost';
   if (status.visibility && status.visibility !== 'public') return 'not_public';
   // A content warning is a request. Importing the post without the warning would
-  // be ignoring it, and rend has nowhere to put one.
+  // be ignoring it, and xrend has nowhere to put one.
   if (status.sensitive || status.spoiler_text) return 'sensitive';
   return null;
 }
@@ -90,7 +90,7 @@ async function ingestSource(
     `?limit=${POSTS_PER_SOURCE}&local=false`;
 
   const response = await fetch(endpoint, {
-    headers: { accept: 'application/json', 'user-agent': 'rend/0.1 (+fediverse ingest)' },
+    headers: { accept: 'application/json', 'user-agent': 'xrend/0.1 (+fediverse ingest)' },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
@@ -122,7 +122,7 @@ async function ingestSource(
       continue;
     }
 
-    if (await findIngestedPost(env.REND_BUCKET, remote.objectId)) {
+    if (await findIngestedPost(env.XREND_BUCKET, remote.objectId)) {
       count('already_ingested');
       continue;
     }
@@ -133,13 +133,13 @@ async function ingestSource(
       continue;
     }
 
-    await putPost(env.REND_BUCKET, result.post);
-    await linkTopics(env.REND_BUCKET, result.post.id, result.post.topics, {
+    await putPost(env.XREND_BUCKET, result.post);
+    await linkTopics(env.XREND_BUCKET, result.post.id, result.post.topics, {
       heat: result.post.heat.score,
       category: result.post.category,
       createdAt: result.post.createdAt,
     });
-    await markIngested(env.REND_BUCKET, remote.objectId, result.post.id);
+    await markIngested(env.XREND_BUCKET, remote.objectId, result.post.id);
     summary.imported += 1;
   }
 }

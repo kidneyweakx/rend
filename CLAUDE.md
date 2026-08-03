@@ -1,4 +1,4 @@
-# rend (軟) — Repository Guide for Claude
+# xrend (軟) — Repository Guide for Claude
 
 Threads 的反面。一個「反炎上」的社群：沒有讚、沒有轉發、沒有排行榜，貼文送出前會先被降溫，晚上 11 點之後只准聊食物，滑太久會出現水豚叫你去喝水。
 
@@ -29,7 +29,7 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 
 ## The product rules, in code
 
-這四件事是 rend 之所以是 rend 的原因。改之前先確定你知道自己在拆什麼：
+這四件事是 xrend 之所以是 xrend 的原因。改之前先確定你知道自己在拆什麼：
 
 1. **降溫器**（`packages/core/soften.ts`）— 貼文在 API 端被改寫後才存下來。Client 端跑同一個函式做即時預覽。
 2. **算了啦**（`app/compose.tsx` + `POST /v1/posts` 回 422 `too_hot`）— `heat.level === 'hot'` 的草稿**沒有發布按鈕**。不是確認對話框，不是警告，是那顆按鈕不存在。伺服器也擋，所以改過的 client 繞不過去。
@@ -216,10 +216,10 @@ const t = useT();
 <ThemedText>{t('settings.title')}</ThemedText>
 ```
 
-- **新的 key 先加到 `libs/i18n/locales/zh-Hant.json`。** rend 是台灣的 app，中文是 source of truth，英文是翻譯。`TranslationKey` 從 `typeof zhHant` 推出來，打錯字是 compile error，沒有 codegen。
+- **新的 key 先加到 `libs/i18n/locales/zh-Hant.json`。** xrend 是台灣的 app，中文是 source of truth，英文是翻譯。`TranslationKey` 從 `typeof zhHant` 推出來，打錯字是 compile error，沒有 codegen。
 - Catalog 是**扁平的 dotted key**（`"feed.empty.title": "…"`），不是巢狀 — 這樣型別就只是 `keyof`。
 - `en.json` 缺 key 會 fallback 到 zh-Hant 並在 dev 模式警告，不會渲染出 raw key。
-- 不要翻譯品牌名（`rend`、`Threads`）。
+- 不要翻譯品牌名（`xrend`、`Threads`）。
 
 `ThemedButton label="發布"` 直接寫死中文一樣是 bug — 使用者的語言設定會失效。
 
@@ -318,7 +318,7 @@ App Review 5.1.1(v) 要求，但真正的理由更簡單：**貼文還在的「�
 
 ## 聯邦宇宙（`apps/api/src/fediverse/`）
 
-rend 是一個 ActivityPub 伺服器。兩個方向：
+xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 **出去** —— WebFinger + Person actor + inbox/outbox + HTTP Signature。Mastodon 或有開聯邦的 Threads 帳號可以直接追蹤 `@u8d9b9551@你的網域`，發文會簽章推送到每個 follower 的 inbox。
 
@@ -330,10 +330,10 @@ rend 是一個 ActivityPub 伺服器。兩個方向：
 
 這是全站唯一一個「我們發布不是自己收到的文字」的地方，所以：
 
-1. **熱的貼文直接不收。** rend 不會把一場架降溫之後轉貼；是不接。只有 calm 和 warm 進得來，warm 走跟本地貼文一樣的降溫器。
+1. **熱的貼文直接不收。** xrend 不會把一場架降溫之後轉貼；是不接。只有 calm 和 warm 進得來，warm 走跟本地貼文一樣的降溫器。
 2. **原文一定留著，而且一定連得回去。** `originalText` 存原封不動的文字，`remote.url` 指向正本，卡片一定要渲染 `<RemoteAttribution>`。把別人的句子改寫完再把真的那句藏起來，就是替人捏造發言。
 3. **分類由 operator 在設定裡宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_TAG_SOURCES` 裡寫了。
-4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— rend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
+4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— xrend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
 5. 收到 `Delete` 就真的刪掉。
 
 ### 已知限制：降溫器只懂中文
@@ -344,7 +344,7 @@ rend 是一個 ActivityPub 伺服器。兩個方向：
 
 ### 出去的時候送的是降溫後的版本
 
-`noteActivity` 送 `post.text`，不送 `originalText`。作者是請 rend 發降溫後的版本，把降溫前的草稿 federate 出去等於推翻他的選擇。
+`noteActivity` 送 `post.text`，不送 `originalText`。作者是請 xrend 發降溫後的版本，把降溫前的草稿 federate 出去等於推翻他的選擇。
 
 ## Gemini Flash
 

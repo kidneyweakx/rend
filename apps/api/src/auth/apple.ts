@@ -13,7 +13,7 @@
 //
 // We keep only `sub`, which is opaque and different for every app. No email is
 // requested or stored, so a Hide My Email user and everyone else are identical
-// to rend.
+// to xrend.
 
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { AppleConfig } from './config';

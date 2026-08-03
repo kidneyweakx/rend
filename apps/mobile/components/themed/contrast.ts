@@ -1,6 +1,6 @@
 // Foreground legibility on a coloured fill.
 //
-// rend lets the user pick any accent they like, including very pale ones. White
+// xrend lets the user pick any accent they like, including very pale ones. White
 // text on a pale accent is the classic "where did the button label go" bug, so
 // nothing hardcodes a label colour: `ThemedButton` and anything else drawing on
 // top of an accent calls `readableTextOn()`.
