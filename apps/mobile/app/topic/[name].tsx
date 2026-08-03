@@ -86,7 +86,12 @@ export default function TopicScreen() {
         data={body ? [] : (posts ?? [])}
         keyExtractor={(post) => post.id}
         renderItem={({ item }) => (
-          <PostCard post={item} alwaysShowOriginal={showOriginals} onChanged={applyPost} />
+          <PostCard
+            post={item}
+            alwaysShowOriginal={showOriginals}
+            onChanged={applyPost}
+            onRemoved={(id) => setPosts((current) => current?.filter((p) => p.id !== id) ?? current)}
+          />
         )}
         refreshControl={
           <RefreshControl

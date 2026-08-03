@@ -35,6 +35,13 @@ export interface RecommendOptions {
   limit: number;
   /** Posts the caller already has on screen. Excluded so pagination cannot repeat. */
   exclude?: ReadonlySet<string>;
+  /**
+   * Author ids the caller has blocked.
+   *
+   * Applied here rather than in the app so a block actually stops content being
+   * served, instead of being a filter one patched client could skip.
+   */
+  blockedAuthors?: ReadonlySet<string>;
 }
 
 const SOFTNESS_WEIGHT = 0.55;
@@ -99,12 +106,15 @@ function arrange(sorted: readonly Candidate[], limit: number): Candidate[] {
 
 export function recommend(
   candidates: readonly Candidate[],
-  { now, mode, limit, exclude }: RecommendOptions
+  { now, mode, limit, exclude, blockedAuthors }: RecommendOptions
 ): Candidate[] {
   const allowed = new Set(allowedCategoriesAt(mode === 'night_snack'));
 
   const eligible = candidates.filter(
-    (candidate) => allowed.has(candidate.category) && !exclude?.has(candidate.id)
+    (candidate) =>
+      allowed.has(candidate.category) &&
+      !exclude?.has(candidate.id) &&
+      !blockedAuthors?.has(candidate.authorId)
   );
 
   const sorted = eligible

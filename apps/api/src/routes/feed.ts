@@ -7,6 +7,7 @@ import { recommend } from '../rank/recommend';
 import { requireSession } from '../session';
 import { getPosts, listCandidates } from '../storage/posts';
 import { readReactionsFor } from '../storage/reactions';
+import { listBlockedIds } from '../storage/moderation';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
@@ -58,13 +59,17 @@ feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
   const now = new Date();
   const mode = feedModeAt(now);
 
-  const window = await listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor);
+  const [window, blockedAuthors] = await Promise.all([
+    listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor),
+    listBlockedIds(bucket, c.var.userId),
+  ]);
 
   const ranked = recommend(window.candidates, {
     now: now.getTime(),
     mode,
     limit,
     exclude: parseExclude(exclude),
+    blockedAuthors,
   });
 
   const posts = await getPosts(

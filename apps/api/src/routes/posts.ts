@@ -14,6 +14,7 @@ import { deleteActivity, noteActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http';
+import { limitPostWrites, limitReactions } from '../middleware/rate-limit';
 import { requireActiveAccount, requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import { createPostId, deletePost, getPost, putPost } from '../storage/posts';
@@ -27,6 +28,9 @@ export const postRoutes = new Hono<AppBindings>();
 
 postRoutes.use('*', requireSession);
 
+// A path guard protects the optional report handler whenever it is registered,
+// without inventing a placeholder route when that feature is absent.
+
 // Mutations additionally confirm the account still exists. A session token is a
 // stateless HMAC, so it outlives the account it names — without this, someone
 // who kept their token could keep posting after asking to be deleted. Reads skip
@@ -39,7 +43,7 @@ postRoutes.use('*', requireSession);
  * by calling the same `soften()` locally, but the stored text is whatever the
  * server computed — a patched client cannot publish an uncooled post.
  */
-postRoutes.post('/', requireActiveAccount, validate('json', CreatePostInputSchema), async (c) => {
+postRoutes.post('/', limitPostWrites, requireActiveAccount, validate('json', CreatePostInputSchema), async (c) => {
   const input = c.req.valid('json');
   const now = new Date();
 
@@ -146,7 +150,7 @@ postRoutes.delete('/:id', requireActiveAccount, async (c) => {
  * `PUT /v1/posts/:id/reaction` — 🧋 / 🫠 / ☁️, or `null` to take it back.
  * Idempotent: one object per (post, user), so double-tapping cannot double-count.
  */
-postRoutes.put('/:id/reaction', requireActiveAccount, validate('json', ReactInputSchema), async (c) => {
+postRoutes.put('/:id/reaction', limitReactions, requireActiveAccount, validate('json', ReactInputSchema), async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 

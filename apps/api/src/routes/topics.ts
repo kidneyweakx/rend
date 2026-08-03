@@ -8,6 +8,7 @@ import { recommend } from '../rank/recommend';
 import { requireSession } from '../session';
 import { getPosts } from '../storage/posts';
 import { readReactionsFor } from '../storage/reactions';
+import { listBlockedIds } from '../storage/moderation';
 import { listTopicPosts, readTopicDirectory } from '../storage/topics';
 import { toWirePost } from '../wire';
 import { validate } from './validate';
@@ -51,7 +52,10 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   const now = new Date();
   const mode = feedModeAt(now);
 
-  const window = await listTopicPosts(bucket, checked.topic, limit * 4, cursor);
+  const [window, blockedAuthors] = await Promise.all([
+    listTopicPosts(bucket, checked.topic, limit * 4, cursor),
+    listBlockedIds(bucket, c.var.userId),
+  ]);
 
   const candidates = window.postIds.flatMap((id) => {
     const meta = window.metas.get(id);
@@ -62,10 +66,17 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   });
 
   const ranked = recommend(candidates, { now: now.getTime(), mode, limit });
-  const posts = await getPosts(
-    bucket,
-    ranked.map((candidate) => candidate.id)
-  );
+
+  // Blocking is applied after the fetch here, not in the ranker: topic link
+  // metadata has no author id, so the post body is the first place the author
+  // is known. A shorter page is the right outcome — padding it would mean
+  // serving somebody the person they blocked.
+  const posts = (
+    await getPosts(
+      bucket,
+      ranked.map((candidate) => candidate.id)
+    )
+  ).filter((post) => !blockedAuthors.has(post.authorId));
   const reactions = await readReactionsFor(
     bucket,
     posts.map((post) => post.id),

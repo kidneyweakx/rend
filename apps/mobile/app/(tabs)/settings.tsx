@@ -91,6 +91,14 @@ export default function SettingsScreen() {
         ) : null}
       </SettingsSection>
 
+      <SettingsSection title={t('blocks.title')}>
+        <SettingsRow
+          icon="person-remove-outline"
+          label={t('blocks.title')}
+          onPress={() => router.push('/settings/blocks')}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t('settings.storage')}>
         <SettingsRow
           icon="server-outline"

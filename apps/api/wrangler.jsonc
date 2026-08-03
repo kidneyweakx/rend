@@ -18,6 +18,38 @@
     }
   ],
 
+  // Workers only offers 10- or 60-second periods. These are deliberately
+  // per-minute burst brakes, not pretend hourly quotas the binding cannot
+  // enforce. Separate namespaces keep one kind of action from spending the
+  // budget intended for another.
+  "ratelimits": [
+    {
+      "name": "POSTS_RATE_LIMITER",
+      "namespace_id": "736301",
+      "simple": { "limit": 6, "period": 60 }
+    },
+    {
+      "name": "REACTIONS_RATE_LIMITER",
+      "namespace_id": "736302",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "REPORTS_RATE_LIMITER",
+      "namespace_id": "736303",
+      "simple": { "limit": 6, "period": 60 }
+    },
+    {
+      "name": "SEARCH_RATE_LIMITER",
+      "namespace_id": "736304",
+      "simple": { "limit": 3, "period": 60 }
+    },
+    {
+      "name": "AUTH_RATE_LIMITER",
+      "namespace_id": "736305",
+      "simple": { "limit": 12, "period": 60 }
+    }
+  ],
+
   // Pulls a round of public fediverse posts every 15 minutes. Does nothing while
   // FEDIVERSE_TAG_SOURCES is empty — the handler returns immediately. Note this
   // does *not* depend on FEDIVERSE_DOMAIN: reading public posts needs no actor

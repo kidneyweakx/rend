@@ -28,6 +28,7 @@
 // never returns success over a partial delete.
 
 import { listCredentials } from '../storage/credentials';
+import { deleteBlocksInvolving } from '../storage/moderation';
 import { postIdFromKey, userKey } from '../storage/keys';
 import { parseTopicLinkKey } from '../storage/topics';
 import { userIdFromReactionKey } from '../storage/keys';
@@ -41,6 +42,8 @@ export interface DeletionSummary {
   complete: boolean;
   posts: number;
   reactions: number;
+  reports: number;
+  blocks: number;
   topicLinks: number;
   credentials: number;
   followers: number;
@@ -117,6 +120,17 @@ export async function deleteAccount(
 
   const followers = await scan(bucket, `fediverse/followers/${userId}/`, () => true);
 
+  // Blocks in both directions, and reports either filed by them or filed on
+  // their posts. Leaving a block behind would keep silencing someone on behalf
+  // of an account that no longer exists.
+  const blocks = await deleteBlocksInvolving(bucket, userId);
+  const reports = await scan(bucket, 'reports/', (key) => {
+    const rest = key.slice('reports/'.length);
+    const slash = rest.indexOf('/');
+    if (slash < 0) return false;
+    return postIds.has(rest.slice(0, slash)) || rest.slice(slash + 1) === userId;
+  });
+
   const credentials = await listCredentials(bucket, userId);
   const credentialKeys = credentials.flatMap((entry) =>
     entry.method === 'apple'
@@ -129,16 +143,21 @@ export async function deleteAccount(
 
   await deleteAll(bucket, reactions.keys);
   await deleteAll(bucket, topicLinks.keys);
+  await deleteAll(bucket, reports.keys);
+  await deleteAll(bucket, blocks);
   await deleteAll(bucket, posts.keys);
   await deleteAll(bucket, followers.keys);
   await deleteAll(bucket, credentialKeys);
 
-  const complete = !posts.truncated && !reactions.truncated && !topicLinks.truncated;
+  const complete =
+    !posts.truncated && !reactions.truncated && !topicLinks.truncated && !reports.truncated;
 
   const summary: DeletionSummary = {
     complete,
     posts: posts.keys.length,
     reactions: reactions.keys.length,
+    reports: reports.keys.length,
+    blocks: blocks.length,
     topicLinks: topicLinks.keys.length,
     credentials: credentials.length,
     followers: followers.keys.length,

@@ -85,6 +85,8 @@ export const AccountDeletionSchema = v.object({
   complete: v.boolean(),
   posts: v.pipe(v.number(), v.integer(), v.minValue(0)),
   reactions: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  reports: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  blocks: v.pipe(v.number(), v.integer(), v.minValue(0)),
   topicLinks: v.pipe(v.number(), v.integer(), v.minValue(0)),
   credentials: v.pipe(v.number(), v.integer(), v.minValue(0)),
   followers: v.pipe(v.number(), v.integer(), v.minValue(0)),

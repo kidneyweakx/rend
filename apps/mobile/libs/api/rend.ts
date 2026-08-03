@@ -2,8 +2,10 @@
 // directly, so the token plumbing lives in exactly one place.
 
 import {
+  BlockListSchema,
   FeedResponseSchema,
   PostSchema,
+  ReportResultSchema,
   SearchResponseSchema,
   SoftenResultSchema,
   TopicDirectoryResponseSchema,
@@ -11,6 +13,9 @@ import {
   type FeedResponse,
   type Post,
   type ReactionKind,
+  type BlockList,
+  type ReportReason,
+  type ReportResult,
   type SearchResponse,
   type SoftenResult,
   type TopicDirectoryResponse,
@@ -71,12 +76,44 @@ export async function reactToPost(id: string, kind: ReactionKind | null): Promis
 }
 
 /**
- * Ask the server what it would store for this draft.
- *
- * The compose screen has already rendered the local result by the time this
- * resolves — this only upgrades the preview when the server has a better
- * softener (i.e. Gemini Flash) than the rules the device just ran.
+ * Report a post. Idempotent — reporting twice is the same as once, so a
+ * double-tap cannot inflate the count that drives auto-hiding.
  */
+export async function reportPost(
+  postId: string,
+  reason: ReportReason,
+  note?: string
+): Promise<ReportResult> {
+  return apiRequest('/v1/moderation/reports', {
+    method: 'POST',
+    body: { postId, reason, note: note?.trim() || null },
+    token: token(),
+    schema: ReportResultSchema,
+  });
+}
+
+export async function blockAuthor(userId: string): Promise<void> {
+  await apiRequest(`/v1/moderation/blocks/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    token: token(),
+  });
+}
+
+export async function unblockAuthor(userId: string): Promise<void> {
+  await apiRequest(`/v1/moderation/blocks/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+    token: token(),
+  });
+}
+
+export async function fetchBlocks(signal?: AbortSignal): Promise<BlockList> {
+  return apiRequest('/v1/moderation/blocks', {
+    token: token(),
+    schema: BlockListSchema,
+    signal,
+  });
+}
+
 /** The softest-topics directory. Never a trending list — see the API's rank notes. */
 export async function fetchTopics(signal?: AbortSignal): Promise<TopicDirectoryResponse> {
   return apiRequest('/v1/topics', {
@@ -116,6 +153,13 @@ export async function search(
   });
 }
 
+/**
+ * Ask the server what it would store for this draft.
+ *
+ * The compose screen has already rendered the local result by the time this
+ * resolves — this only upgrades the preview when the server has a better
+ * softener (i.e. Gemini Flash) than the rules the device just ran.
+ */
 export async function softenDraft(text: string, signal?: AbortSignal): Promise<SoftenResult> {
   return apiRequest('/v1/soften', {
     method: 'POST',

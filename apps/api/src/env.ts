@@ -1,6 +1,17 @@
 export interface Env {
   /** The single bucket. Key layout is documented in `storage/keys.ts`. */
   REND_BUCKET: R2Bucket;
+
+  /**
+   * Native burst guards. Optional in the runtime type because unit tests and
+   * direct local Hono calls intentionally omit Cloudflare platform bindings.
+   */
+  POSTS_RATE_LIMITER?: RateLimit;
+  REACTIONS_RATE_LIMITER?: RateLimit;
+  REPORTS_RATE_LIMITER?: RateLimit;
+  SEARCH_RATE_LIMITER?: RateLimit;
+  AUTH_RATE_LIMITER?: RateLimit;
+
   /** HMAC key for anonymous session tokens. `wrangler secret put SESSION_SECRET`. */
   SESSION_SECRET: string;
   /** Gemini Flash model id, e.g. `gemini-flash-latest`. */

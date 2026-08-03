@@ -179,6 +179,11 @@ export default function SearchScreen() {
                   key={post.id}
                   post={post}
                   alwaysShowOriginal={showOriginals}
+                  onRemoved={(id) =>
+                    setResults((current) =>
+                      current ? { ...current, posts: current.posts.filter((p) => p.id !== id) } : current
+                    )
+                  }
                   onChanged={(updated) =>
                     setResults((current) =>
                       current

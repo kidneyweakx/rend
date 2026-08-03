@@ -27,6 +27,7 @@ import { appleConfig, webAuthnConfig } from '../auth/config';
 import { finishLogin, finishRegistration, startLogin, startRegistration } from '../auth/webauthn';
 import type { AppBindings, Env } from '../env';
 import { ApiError, badRequest, notFound, unauthorized } from '../http';
+import { limitAuthCeremonies } from '../middleware/rate-limit';
 import { fediverseHandleFor } from './fediverse';
 import { issueToken, requireSession, verifyToken } from '../session';
 import {
@@ -44,6 +45,13 @@ import { createUser, getUser } from '../storage/users';
 import { validate } from './validate';
 
 export const authRoutes = new Hono<AppBindings>();
+
+// These paths must work before a session exists, which is also why their burst
+// protection cannot depend on a session identity. Credential management below
+// remains session-authenticated and is not part of the brute-force surface.
+authRoutes.use('/passkey/*', limitAuthCeremonies);
+authRoutes.use('/apple', limitAuthCeremonies);
+authRoutes.use('/dev', limitAuthCeremonies);
 
 /** Credentials cannot verify ⇒ the same answer regardless of which step failed. */
 const REJECTED = () => new ApiError(401, 'unauthorized', '這組憑證沒有通過驗證。');

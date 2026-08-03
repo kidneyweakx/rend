@@ -17,6 +17,7 @@ const REQUEST_TIMEOUT_MS = 8000;
 export type ApiErrorCode =
   | 'too_hot'
   | 'night_snack'
+  | 'rate_limited'
   | 'unauthorized'
   | 'not_found'
   | 'offline'
@@ -34,9 +35,16 @@ export class ApiError extends Error {
 }
 
 function codeFor(status: number, raw: string | undefined): ApiErrorCode {
-  if (raw === 'too_hot' || raw === 'night_snack' || raw === 'unauthorized' || raw === 'not_found') {
+  if (
+    raw === 'too_hot' ||
+    raw === 'night_snack' ||
+    raw === 'rate_limited' ||
+    raw === 'unauthorized' ||
+    raw === 'not_found'
+  ) {
     return raw;
   }
+  if (status === 429) return 'rate_limited';
   if (status === 401) return 'unauthorized';
   if (status === 404) return 'not_found';
   return 'unknown';

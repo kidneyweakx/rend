@@ -23,6 +23,13 @@ export interface StoredPost {
   topics: string[];
   /** Set when the post arrived over ActivityPub rather than from this app. */
   remote?: RemoteOrigin | null;
+  /**
+   * When enough distinct people reported this post for it to be pulled pending
+   * review. Hidden posts stay in the bucket — the author can still see and
+   * delete their own, and the operator needs to be able to read one to decide
+   * whether to restore it. They are simply never ranked or searched.
+   */
+  hiddenAt?: number | null;
 }
 
 /**
@@ -55,11 +62,18 @@ function toMeta(post: StoredPost): Record<string, string> {
     a: post.authorId,
     t: String(post.createdAt),
   };
-  return meta as unknown as Record<string, string>;
+  const record = meta as unknown as Record<string, string>;
+  // On the metadata rather than only in the body, so the candidate scan drops
+  // hidden posts during `list()` without opening a single object.
+  if (post.hiddenAt) record.x = '1';
+  return record;
 }
 
 function toCandidate(id: string, meta: Record<string, string> | undefined): PostCandidate | null {
   if (!meta) return null;
+  // Reported into hiding — never a feed, topic or search candidate again unless
+  // the operator clears it.
+  if (meta.x === '1') return null;
   const category = meta.c;
   const authorId = meta.a;
   const heat = Number.parseFloat(meta.h ?? '');
@@ -91,7 +105,22 @@ function hydrate(raw: unknown): StoredPost {
     ...stored,
     topics: Array.isArray(stored.topics) ? stored.topics : [],
     remote: stored.remote ?? null,
+    hiddenAt: stored.hiddenAt ?? null,
   };
+}
+
+/**
+ * Pull a post out of circulation. Rewrites the object so its customMetadata
+ * carries the flag too, which is what keeps the candidate scan cheap.
+ */
+export async function hidePost(
+  bucket: R2Bucket,
+  post: StoredPost,
+  now: number
+): Promise<StoredPost> {
+  const hidden: StoredPost = { ...post, hiddenAt: now };
+  await putPost(bucket, hidden);
+  return hidden;
 }
 
 export async function getPost(bucket: R2Bucket, postId: string): Promise<StoredPost | null> {

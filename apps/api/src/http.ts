@@ -41,3 +41,11 @@ export const tooHot = (message: string) => new ApiError(422, 'too_hot', message)
 
 /** 409 `night_snack` — after 23:00 only 食物和平條約 is accepted. */
 export const nightSnackOnly = (message: string) => new ApiError(409, 'night_snack', message);
+
+/**
+ * 429 `rate_limited` — slow down.
+ *
+ * On brand, as it happens: an app whose whole premise is that you do not need
+ * to keep posting can afford to be unapologetic about asking someone to wait.
+ */
+export const rateLimited = (message: string) => new ApiError(429, 'rate_limited', message);

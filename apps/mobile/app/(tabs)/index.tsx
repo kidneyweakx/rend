@@ -22,7 +22,7 @@ export default function FeedScreen() {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const [showOriginals] = useShowOriginals();
-  const { state, refresh, loadMore, applyPost } = useFeed();
+  const { state, refresh, loadMore, applyPost, removePost } = useFeed();
   const grind = useGrindLock();
 
   const openCompose = useCallback(() => router.push('/compose'), [router]);
@@ -39,9 +39,14 @@ export default function FeedScreen() {
 
   const renderItem = useCallback(
     ({ item }: { item: Post }) => (
-      <PostCard post={item} alwaysShowOriginal={showOriginals} onChanged={applyPost} />
+      <PostCard
+        post={item}
+        alwaysShowOriginal={showOriginals}
+        onChanged={applyPost}
+        onRemoved={removePost}
+      />
     ),
-    [applyPost, showOriginals]
+    [applyPost, removePost, showOriginals]
   );
 
   // `status === 'cold'` is the only path to a skeleton — it means nothing has

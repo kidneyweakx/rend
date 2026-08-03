@@ -8,6 +8,7 @@ import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { fediverseRoutes } from './routes/fediverse';
 import { feedRoutes } from './routes/feed';
+import { moderationRoutes } from './routes/moderation';
 import { postRoutes } from './routes/posts';
 import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
@@ -31,6 +32,7 @@ app.route('/v1/posts', postRoutes);
 app.route('/v1/feed', feedRoutes);
 app.route('/v1/topics', topicRoutes);
 app.route('/v1/search', searchRoutes);
+app.route('/v1/moderation', moderationRoutes);
 app.route('/v1/soften', softenRoutes);
 
 // Server-to-server. Mounted at the root because WebFinger's path is fixed by

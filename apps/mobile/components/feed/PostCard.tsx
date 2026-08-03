@@ -4,9 +4,11 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Radius, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { relativeTime } from '../../libs/format';
+import { useSession } from '../../libs/auth/use-session';
 import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedSurface, ThemedText } from '../themed';
+import { PostMenu } from './PostMenu';
 import { ReactionBar } from './ReactionBar';
 import { RemoteAttribution } from './RemoteAttribution';
 import { TopicChips } from './TopicChips';
@@ -16,6 +18,12 @@ interface PostCardProps {
   /** Settings → 總是顯示原文. Overrides the long-press toggle. */
   alwaysShowOriginal: boolean;
   onChanged: (post: Post) => void;
+  /**
+   * Drop the post from the list — deleted, reported into hiding, or its author
+   * blocked. Omit it and the overflow menu is not offered at all, which is what
+   * a screen showing a single already-removed post would want.
+   */
+  onRemoved?: (postId: string) => void;
 }
 
 /**
@@ -26,9 +34,10 @@ interface PostCardProps {
  * numbers come from @repo/core, which is also what the API scored the post with
  * — the card is not making up its own idea of how heated the text is.
  */
-function PostCardComponent({ post, alwaysShowOriginal, onChanged }: PostCardProps) {
+function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: PostCardProps) {
   const t = useT();
   const { theme } = useTheme();
+  const viewerId = useSession()?.userId ?? null;
   const [revealed, setRevealed] = useState(false);
 
   const damping = visualDamping(post.heat.score);
@@ -38,12 +47,15 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged }: PostCardProp
   return (
     <ThemedSurface variant="card" style={styles.card}>
       <View style={styles.header}>
-        <ThemedText variant="titleSmall" tone="secondary">
+        <ThemedText variant="titleSmall" tone="secondary" style={styles.handle} numberOfLines={1}>
           {post.author.handle}
         </ThemedText>
         <ThemedText variant="captionSmall" tone="tertiary">
           {relativeTime(t, post.createdAt)}
         </ThemedText>
+        {onRemoved ? (
+          <PostMenu post={post} isMine={post.author.id === viewerId} onRemoved={onRemoved} />
+        ) : null}
       </View>
 
       <Pressable
@@ -110,8 +122,10 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: Spacing.xs,
+  },
+  handle: {
+    flex: 1,
   },
   original: {
     borderLeftWidth: 2,
