@@ -14,7 +14,7 @@ import { deleteActivity, noteActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http';
-import { requireSession } from '../session';
+import { requireActiveAccount, requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import { createPostId, deletePost, getPost, putPost } from '../storage/posts';
 import type { StoredPost } from '../storage/posts';
@@ -27,6 +27,11 @@ export const postRoutes = new Hono<AppBindings>();
 
 postRoutes.use('*', requireSession);
 
+// Mutations additionally confirm the account still exists. A session token is a
+// stateless HMAC, so it outlives the account it names — without this, someone
+// who kept their token could keep posting after asking to be deleted. Reads skip
+// the check: a deleted account has nothing left to read.
+
 /**
  * `POST /v1/posts`
  *
@@ -34,7 +39,7 @@ postRoutes.use('*', requireSession);
  * by calling the same `soften()` locally, but the stored text is whatever the
  * server computed — a patched client cannot publish an uncooled post.
  */
-postRoutes.post('/', validate('json', CreatePostInputSchema), async (c) => {
+postRoutes.post('/', requireActiveAccount, validate('json', CreatePostInputSchema), async (c) => {
   const input = c.req.valid('json');
   const now = new Date();
 
@@ -110,7 +115,7 @@ postRoutes.get('/:id', async (c) => {
   return c.json(toWirePost(post, reactions));
 });
 
-postRoutes.delete('/:id', async (c) => {
+postRoutes.delete('/:id', requireActiveAccount, async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
@@ -141,7 +146,7 @@ postRoutes.delete('/:id', async (c) => {
  * `PUT /v1/posts/:id/reaction` — 🧋 / 🫠 / ☁️, or `null` to take it back.
  * Idempotent: one object per (post, user), so double-tapping cannot double-count.
  */
-postRoutes.put('/:id/reaction', validate('json', ReactInputSchema), async (c) => {
+postRoutes.put('/:id/reaction', requireActiveAccount, validate('json', ReactInputSchema), async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 

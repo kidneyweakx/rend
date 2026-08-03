@@ -183,6 +183,12 @@
   "settings.security.empty": "還沒有任何登入方式",
   "settings.signOut": "登出",
   "settings.signOut.help": "下次用 Passkey 或 Apple 就能回來",
+  "settings.deleteAccount": "刪除帳號",
+  "settings.deleteAccount.help": "貼文、反應、話題、登入方式全部刪掉，救不回來",
+  "settings.deleteAccount.confirm": "確定要刪除帳號嗎？",
+  "settings.deleteAccount.detail": "會刪掉：你發過的所有貼文、你按過的所有反應、你的話題標籤、所有登入方式，還有你的聯邦宇宙位址。這個動作沒有辦法還原。",
+  "settings.deleteAccount.action": "刪掉，我確定",
+  "settings.deleteAccount.failed": "沒有刪乾淨，再試一次。帳號還在。",
 
   "error.too_hot": "這篇太容易吵起來了",
   "error.night_snack": "宵夜時間只收食物的貼文",

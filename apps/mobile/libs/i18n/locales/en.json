@@ -183,6 +183,12 @@
   "settings.security.empty": "No sign-in methods yet",
   "settings.signOut": "Sign out",
   "settings.signOut.help": "Your passkey or Apple account brings you back",
+  "settings.deleteAccount": "Delete account",
+  "settings.deleteAccount.help": "Posts, reactions, topics and sign-in methods — all gone, permanently",
+  "settings.deleteAccount.confirm": "Delete your account?",
+  "settings.deleteAccount.detail": "This removes every post you wrote, every reaction you left, your topic tags, all your sign-in methods, and your fediverse address. It cannot be undone.",
+  "settings.deleteAccount.action": "Delete it",
+  "settings.deleteAccount.failed": "Did not finish. Your account is still here — try again.",
 
   "error.too_hot": "This one would start a fight",
   "error.night_snack": "Night snack hours — food posts only",

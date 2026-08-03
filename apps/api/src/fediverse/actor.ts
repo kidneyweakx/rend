@@ -135,4 +135,26 @@ export function deleteActivity(
   };
 }
 
+/**
+ * `Delete` of the actor itself, sent when an account is deleted.
+ *
+ * Without this every server that ever followed the account keeps a live-looking
+ * Person for it forever. Mastodon treats a self-`Delete` as a tombstone and
+ * removes the account and its posts.
+ */
+export function deleteActorActivity(
+  config: FediverseConfig,
+  userId: string
+): Record<string, unknown> {
+  const id = actorId(config, userId);
+  return {
+    '@context': AS_CONTEXT,
+    id: `${id}#delete`,
+    type: 'Delete',
+    actor: id,
+    to: [PUBLIC_AUDIENCE],
+    object: id,
+  };
+}
+
 export { PUBLIC_AUDIENCE };

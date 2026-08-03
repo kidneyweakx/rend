@@ -8,6 +8,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { AppBindings } from './env';
 import { unauthorized } from './http';
+import { getUser } from './storage/users';
 
 const encoder = new TextEncoder();
 
@@ -72,7 +73,24 @@ function bearerFrom(header: string | undefined): string | null {
   return token || null;
 }
 
-/** Populates `c.var.userId`. Every route except `POST /v1/session` uses it. */
+/**
+ * Confirms the account still exists, not just that the token verifies.
+ *
+ * Session tokens are stateless HMACs, so deleting an account cannot invalidate
+ * one — without this check, someone who kept their own token could keep posting
+ * after asking us to delete them, which is precisely the promise deletion makes.
+ *
+ * Costs one small R2 read, so it guards mutations only. Reads are harmless: a
+ * deleted account has nothing left to read.
+ */
+export const requireActiveAccount = createMiddleware<AppBindings>(async (c, next) => {
+  if (!(await getUser(c.env.REND_BUCKET, c.var.userId))) {
+    throw unauthorized('This account no longer exists.');
+  }
+  await next();
+});
+
+/** Populates `c.var.userId`. Every authenticated route uses it. */
 export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
   const token = bearerFrom(c.req.header('authorization'));
   if (!token) throw unauthorized();

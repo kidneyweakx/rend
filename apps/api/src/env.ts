@@ -53,6 +53,27 @@ export interface Env {
   APPLE_AUDIENCES?: string;
 
   /**
+   * Fully-qualified Apple app ids for the Associated Domains file, comma
+   * separated: `ABCDE12345.gg.solidarity.rend`.
+   *
+   * Deliberately separate from `APPLE_AUDIENCES`, which holds sign-in audiences
+   * and may contain a Services ID — that is not an app id, and deriving one from
+   * the other would produce a file Apple silently ignores. Absent ⇒ the AASA
+   * route 404s.
+   */
+  APPLE_APP_IDS?: string;
+
+  /**
+   * Android package name and SHA-256 signing-certificate fingerprints for
+   * `assetlinks.json`, so passkeys work there too.
+   *
+   * Fingerprints are colon-separated hex, comma separated between certs. Absent
+   * ⇒ the assetlinks route 404s.
+   */
+  ANDROID_PACKAGE_NAME?: string;
+  ANDROID_CERT_FINGERPRINTS?: string;
+
+  /**
    * Development only. When set, `POST /v1/auth/dev` mints a session for a
    * throwaway account so the seed script and local testing can run without an
    * authenticator. Never set this in production — it is a password.

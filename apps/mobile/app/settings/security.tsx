@@ -8,7 +8,13 @@ import { ThemedButton, ThemedText } from '../../components/themed';
 import { Spacing, bottomPad } from '../../constants/DesignSystem';
 import { ApiError, apiRequest, type ApiErrorCode } from '../../libs/api/client';
 import { clearSession, requireToken } from '../../libs/api/session';
-import { AuthError, isAppleSupported, registerPasskey, signInWithApple } from '../../libs/auth';
+import {
+  AuthError,
+  deleteAccount,
+  isAppleSupported,
+  registerPasskey,
+  signInWithApple,
+} from '../../libs/auth';
 import { useSession } from '../../libs/auth/use-session';
 import { useT, type TranslationKey } from '../../libs/i18n';
 
@@ -27,6 +33,7 @@ export default function SecurityScreen() {
   const [credentials, setCredentials] = useState<AuthCredential[] | null>(null);
   const [error, setError] = useState<ApiErrorCode | AuthError['reason'] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
 
   const load = useCallback(async () => {
@@ -86,6 +93,37 @@ export default function SecurityScreen() {
   };
 
   const onlyOne = (credentials?.length ?? 0) <= 1;
+
+  /**
+   * Two steps on purpose. This is irreversible and there is no recovery path —
+   * the alert spells out exactly what goes, rather than asking "are you sure?"
+   * about an unspecified amount of someone's writing.
+   */
+  const confirmDelete = () => {
+    Alert.alert(t('settings.deleteAccount.confirm'), t('settings.deleteAccount.detail'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('settings.deleteAccount.action'),
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              await deleteAccount();
+              // `deleteAccount` clears the session only once the server confirms
+              // it finished, so reaching here means the account is really gone.
+              router.dismissAll();
+            } catch {
+              setDeleteFailed(true);
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      },
+    ]);
+  };
 
   return (
     <>
@@ -151,12 +189,17 @@ export default function SecurityScreen() {
           </ThemedText>
         ) : null}
 
+        {deleteFailed ? (
+          <ThemedText variant="bodySmall" tone="error">
+            {t('settings.deleteAccount.failed')}
+          </ThemedText>
+        ) : null}
+
         <SettingsSection title={t('settings.account')}>
           <SettingsRow
             icon="log-out-outline"
             label={t('settings.signOut')}
             description={t('settings.signOut.help')}
-            destructive
             trailing="none"
             onPress={() => {
               clearSession();
@@ -164,6 +207,16 @@ export default function SecurityScreen() {
               // this screen keeps the stack from animating out of a dead route.
               router.dismissAll();
             }}
+          />
+          {/* Required by App Review 5.1.1(v), and reachable in two taps rather
+              than buried — a deletion path nobody can find does not count. */}
+          <SettingsRow
+            icon="trash-outline"
+            label={t('settings.deleteAccount')}
+            description={t('settings.deleteAccount.help')}
+            destructive
+            trailing="none"
+            onPress={confirmDelete}
           />
         </SettingsSection>
       </ScrollView>

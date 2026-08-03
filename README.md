@@ -85,7 +85,10 @@ bun run test
 | `POST` | `/v1/auth/apple` | Sign in with Apple |
 | `GET` | `/v1/auth/credentials` | 這個帳號有哪些登入方式 |
 | `DELETE` | `/v1/auth/credentials/:id` | 移除一組（剩最後一組會拒絕） |
+| `DELETE` | `/v1/account` | 刪除帳號與所有相關資料 |
 | `GET` | `/v1/session` | 我是誰 |
+| `GET` | `/.well-known/apple-app-site-association` | passkey 綁定（iOS） |
+| `GET` | `/.well-known/assetlinks.json` | passkey 綁定（Android） |
 | `GET` | `/v1/feed?cursor=&limit=&exclude=` | 推薦過的一頁，附目前模式（`normal` / `night_snack`） |
 | `POST` | `/v1/posts` | 發文。伺服器端降溫；太熱的回 `422 too_hot` |
 | `GET` | `/v1/posts/:id` | 單篇 |

@@ -74,6 +74,23 @@ export const AppleLoginInputSchema = v.object({
   identityToken: v.pipe(v.string(), v.minLength(1)),
 });
 
+/**
+ * What `DELETE /v1/account` actually removed.
+ *
+ * `complete: false` means a scan hit its page bound and the account record was
+ * deliberately left in place — call again. Reporting success over a partial
+ * delete is the one outcome worse than failing outright.
+ */
+export const AccountDeletionSchema = v.object({
+  complete: v.boolean(),
+  posts: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  reactions: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  topicLinks: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  credentials: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  followers: v.pipe(v.number(), v.integer(), v.minValue(0)),
+});
+
+export type AccountDeletion = v.InferOutput<typeof AccountDeletionSchema>;
 export type AuthCredential = v.InferOutput<typeof AuthCredentialSchema>;
 export type AuthCredentialList = v.InferOutput<typeof AuthCredentialListSchema>;
 export type PasskeyOptionsResponse = v.InferOutput<typeof PasskeyOptionsResponseSchema>;

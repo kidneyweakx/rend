@@ -55,7 +55,20 @@
 
     // Sign in with Apple: accepted `aud` values, comma separated. The app bundle
     // id, plus a Services ID if there is ever a web client. Empty ⇒ route 404s.
-    "APPLE_AUDIENCES": "gg.solidarity.rend"
+    "APPLE_AUDIENCES": "gg.solidarity.rend",
+
+    // Fully-qualified app ids (`TEAMID.bundleid`) for
+    // /.well-known/apple-app-site-association. This is what binds passkeys to
+    // this host, and it must match the app's Associated Domains entitlement.
+    // Empty ⇒ the AASA route 404s, and iOS will never offer a passkey.
+    //
+    // Deliberately not derived from APPLE_AUDIENCES: that may hold a Services
+    // ID, and an AASA naming the wrong id is worse than none — iOS caches it.
+    "APPLE_APP_IDS": "",
+
+    // The Android half, served at /.well-known/assetlinks.json.
+    "ANDROID_PACKAGE_NAME": "",
+    "ANDROID_CERT_FINGERPRINTS": ""
   }
 
   // Secrets — never in this file:

@@ -4,6 +4,7 @@ import { logger } from 'hono/logger';
 import type { AppBindings, Env } from './env';
 import { runIngest } from './fediverse/bootstrap';
 import { ApiError, errorBody } from './http';
+import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { fediverseRoutes } from './routes/fediverse';
 import { feedRoutes } from './routes/feed';
@@ -11,6 +12,7 @@ import { postRoutes } from './routes/posts';
 import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
 import { softenRoutes } from './routes/soften';
+import { wellKnownRoutes } from './routes/well-known';
 import { topicRoutes } from './routes/topics';
 
 const app = new Hono<AppBindings>();
@@ -23,6 +25,7 @@ app.use('/v1/*', cors({ origin: '*', allowHeaders: ['authorization', 'content-ty
 app.get('/health', (c) => c.json({ ok: true }));
 
 app.route('/v1/auth', authRoutes);
+app.route('/v1/account', accountRoutes);
 app.route('/v1/session', sessionRoutes);
 app.route('/v1/posts', postRoutes);
 app.route('/v1/feed', feedRoutes);
@@ -33,6 +36,10 @@ app.route('/v1/soften', softenRoutes);
 // Server-to-server. Mounted at the root because WebFinger's path is fixed by
 // spec, and authenticated by HTTP Signature rather than by session token.
 app.route('/', fediverseRoutes);
+
+// Platform association files. Also root-mounted — their paths are fixed by
+// Apple and Google, and both must be unauthenticated.
+app.route('/', wellKnownRoutes);
 
 app.notFound((c) => c.json(errorBody('not_found', 'No route here.'), 404));
 

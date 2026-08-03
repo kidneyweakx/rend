@@ -9,15 +9,48 @@
 // the same 軟爛的水豚 rather than starting over.
 
 import {
+  AccountDeletionSchema,
   PasskeyOptionsResponseSchema,
   SessionSchema,
+  type AccountDeletion,
   type Session,
 } from '@repo/core';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Platform } from 'react-native';
 import * as passkeys from 'react-native-passkeys';
 import { apiRequest, ApiError } from '../api/client';
-import { readSessionSync, saveSession } from '../api/session';
+import { clearSession, readSessionSync, requireToken, saveSession } from '../api/session';
+
+/**
+ * Delete the account and everything attached to it. Irreversible.
+ *
+ * The server bounds each pass so a huge account cannot blow the request budget,
+ * and reports `complete: false` when it stopped early. Loop until it is done —
+ * a partial delete that the UI reported as finished would be exactly the lie
+ * this feature exists to avoid.
+ */
+export async function deleteAccount(): Promise<AccountDeletion> {
+  let last: AccountDeletion | null = null;
+
+  for (let attempt = 0; attempt < MAX_DELETE_PASSES; attempt += 1) {
+    last = await apiRequest('/v1/account', {
+      method: 'DELETE',
+      token: requireToken(),
+      schema: AccountDeletionSchema,
+    });
+    if (last.complete) {
+      clearSession();
+      return last;
+    }
+  }
+
+  // Out of passes with work still outstanding. The account still exists, so the
+  // session stays — signing out here would strand data with no way back to it.
+  throw new AuthError('unknown');
+}
+
+/** Enough for any plausible account; the bound exists so a bug cannot spin here. */
+const MAX_DELETE_PASSES = 8;
 
 export type AuthFailure =
   | 'cancelled'

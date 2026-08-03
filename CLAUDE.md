@@ -301,6 +301,21 @@ bun run ios
 
 App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定是 app 還是登入畫面，不會閃。
 
+### 刪除帳號（`apps/api/src/account/delete.ts`）
+
+App Review 5.1.1(v) 要求，但真正的理由更簡單：**貼文還在的「已刪除帳號」是一句謊話**。
+
+- **衛星資料先刪，帳號紀錄最後刪。** 中途掛掉的話帳號還在，重試找得到、接得下去。反過來刪會把其他東西孤立在那裡，再也列舉不到。
+- **掃描有頁數上限。** 撞到上限就**不刪帳號紀錄**，回 `complete: false` 讓 client 再呼叫一次。**絕對不要在只刪一半的情況下回成功** —— 那是唯一比失敗更糟的結果。
+- **聯邦的 `Delete` 要在刪金鑰之前送出。** 金鑰沒了就簽不出來，沒簽名的 activity 每個站台都會丟掉。
+- **`requireActiveAccount` 掛在所有寫入路由上。** session token 是無狀態 HMAC，帳號刪了 token 還是驗得過 —— 沒有這道檢查，留著自己 token 的人可以在要求刪除之後繼續發文。讀取不檢查（刪掉的帳號沒東西可讀），因為那是一次額外的 R2 讀取。
+
+### AASA / assetlinks（`apps/api/src/routes/well-known.ts`）
+
+由 Worker 自己提供，因為 **Worker 就是那個網域** —— passkey 的 rpID、ActivityPub 的 host、API 是同一個 hostname，沒有另一台 web server 可以放靜態檔。
+
+`APPLE_APP_IDS` 是 `TEAMID.bundleid`，**故意不從 `APPLE_AUDIENCES` 推導** —— 後者可能放 Services ID，那不是 app id，寫錯的 AASA 比沒有更糟，因為 iOS 會快取而且之後就不再提供那個 passkey。
+
 ## 聯邦宇宙（`apps/api/src/fediverse/`）
 
 rend 是一個 ActivityPub 伺服器。兩個方向：
