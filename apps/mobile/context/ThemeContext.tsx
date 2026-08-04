@@ -95,6 +95,29 @@ export const THEMES: Record<ThemeId, ThemeSpec> = {
   },
 };
 
+/**
+ * 暴力模式's palette. Deliberately outside `THEMES` so it cannot be picked.
+ *
+ * Red, and warm enough to be unmistakable next to the other four — the whole
+ * job of this palette is to make it impossible to forget that the feed on
+ * screen skipped the cooler. Both light and dark are real, same as every other
+ * theme (rule 5): somebody reading uncooled posts at night should not be handed
+ * a white screen as a side effect.
+ */
+const VIOLENT_SPEC: Omit<ThemeSpec, 'id'> = {
+  accent: '#C2453C',
+  light: {
+    background: { primary: '#FDF1EF', secondary: '#FFF8F7', tertiary: '#F8DDD9' },
+    text: { primary: '#3D1A16', secondary: '#71352E', tertiary: '#A0655D' },
+    glassBorder: 'rgba(61, 26, 22, 0.14)',
+  },
+  dark: {
+    background: { primary: '#1A0D0B', secondary: '#251310', tertiary: '#321B17' },
+    text: { primary: '#FBE8E5', secondary: '#D2A9A3', tertiary: '#9C7570' },
+    glassBorder: 'rgba(251, 232, 229, 0.14)',
+  },
+};
+
 // Status colours are muted versions of the usual ones — a red error banner in a
 // calm-down app should not look like a fire alarm.
 const STATUS_LIGHT = {
@@ -172,6 +195,8 @@ interface ResolveInput {
   customAccent: string | null;
   tintIntensity: TintIntensity;
   increaseContrast: boolean;
+  /** 暴力模式 — overrides both the theme and any custom accent. */
+  violent?: boolean;
 }
 
 /**
@@ -184,10 +209,15 @@ export function resolvePalette({
   customAccent,
   tintIntensity,
   increaseContrast,
+  violent = false,
 }: ResolveInput): ThemePalette {
-  const spec = THEMES[themeId];
+  const spec = violent ? VIOLENT_SPEC : THEMES[themeId];
   const base = isDark ? spec.dark : spec.light;
-  const source = customAccent && isValidHex(customAccent) ? customAccent : spec.accent;
+  // A custom accent is overridden while 暴力模式 is on. The red is not a
+  // decoration someone can tune away — it is the only thing on screen saying
+  // that these posts skipped the cooler.
+  const source =
+    !violent && customAccent && isValidHex(customAccent) ? customAccent : spec.accent;
   const accent = adjustSaturation(source, TINT_FACTOR[tintIntensity]);
 
   const surface = base.background.primary;
@@ -225,6 +255,14 @@ interface ThemeContextValue {
   customAccent: string | null;
   /** Most-recent-first, capped at six. Empty until someone picks a custom colour. */
   recentAccents: string[];
+  /**
+   * 暴力模式 — the app is red and the feed carries uncooled imports.
+   *
+   * Mirrored from the server, which is what actually decides what gets served.
+   * Setting it here only repaints; `setViolentModeOnServer` is the real switch.
+   */
+  violentMode: boolean;
+  setViolentMode: (enabled: boolean) => void;
   setTheme: (id: ThemeId) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setCustomAccent: (hex: string | null) => void;
@@ -259,6 +297,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     readBoolean(prefs, PREF_KEYS.increaseContrast, false)
   );
   const [recentAccents, setRecentAccents] = useState<string[]>(readRecentAccents);
+  // Read from MMKV like everything else here, so an app launched in 暴力模式 is
+  // red on frame 1 rather than repainting once a request comes back.
+  const [violentMode, setViolentModeState] = useState<boolean>(() =>
+    readBoolean(prefs, PREF_KEYS.violentMode, false)
+  );
 
   const isDark = themeMode === 'auto' ? systemScheme === 'dark' : themeMode === 'dark';
 
@@ -300,9 +343,22 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     prefs.set(PREF_KEYS.increaseContrast, enabled);
   }, []);
 
+  const setViolentMode = useCallback((enabled: boolean) => {
+    setViolentModeState(enabled);
+    prefs.set(PREF_KEYS.violentMode, enabled);
+  }, []);
+
   const theme = useMemo(
-    () => resolvePalette({ themeId, isDark, customAccent, tintIntensity, increaseContrast }),
-    [themeId, isDark, customAccent, tintIntensity, increaseContrast]
+    () =>
+      resolvePalette({
+        themeId,
+        isDark,
+        customAccent,
+        tintIntensity,
+        increaseContrast,
+        violent: violentMode,
+      }),
+    [themeId, isDark, customAccent, tintIntensity, increaseContrast, violentMode]
   );
 
   const value = useMemo<ThemeContextValue>(
@@ -315,6 +371,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       increaseContrast,
       customAccent,
       recentAccents,
+      violentMode,
+      setViolentMode,
       setTheme,
       setThemeMode,
       setCustomAccent,
@@ -331,6 +389,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       increaseContrast,
       customAccent,
       recentAccents,
+      violentMode,
+      setViolentMode,
       setTheme,
       setThemeMode,
       setCustomAccent,

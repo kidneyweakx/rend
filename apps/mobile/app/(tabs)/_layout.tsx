@@ -34,6 +34,9 @@ const TABS: {
 }[] = [
   { name: 'index', labelKey: 'tab.feed', icon: 'cloud', iconOutline: 'cloud-outline' },
   { name: 'search', labelKey: 'tab.search', icon: 'search', iconOutline: 'search-outline' },
+  // 訂閱 — the fediverse sources someone chose to read, and the FediDB server
+  // directory they chose them from.
+  { name: 'sources', labelKey: 'tab.sources', icon: 'planet', iconOutline: 'planet-outline' },
   { name: 'settings', labelKey: 'tab.settings', icon: 'options', iconOutline: 'options-outline' },
 ];
 
@@ -120,6 +123,7 @@ export default function TabsLayout() {
       }}>
       <Tabs.Screen name="index" options={{ title: t('tab.feed') }} />
       <Tabs.Screen name="search" options={{ title: t('tab.search') }} />
+      <Tabs.Screen name="sources" options={{ title: t('tab.sources') }} />
       <Tabs.Screen name="settings" options={{ title: t('tab.settings'), headerShown: true }} />
     </Tabs>
   );

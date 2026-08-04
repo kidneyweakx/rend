@@ -92,6 +92,17 @@ export default function SettingsScreen() {
         />
       </SettingsSection>
 
+      <SettingsSection title={t('violent.title')}>
+        <SettingsRow
+          icon="flame-outline"
+          label={t('violent.title')}
+          description={t('violent.subtitle')}
+          value={t('violent.future')}
+          onPress={() => router.push('/settings/violent')}
+          hidden={!account}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t('settings.account')}>
         <SettingsRow
           icon="document-text-outline"
@@ -110,6 +121,13 @@ export default function SettingsScreen() {
           }
           value={String(account?.authMethods.length ?? 0)}
           onPress={() => router.push('/settings/security')}
+          hidden={!account}
+        />
+        <SettingsRow
+          icon="link-outline"
+          label={t('links.title')}
+          description={t('links.subtitle')}
+          onPress={() => router.push('/settings/linked-accounts')}
           hidden={!account}
         />
         {/* Only rendered when the instance actually federates — the server

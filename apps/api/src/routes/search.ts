@@ -53,7 +53,7 @@ searchRoutes.get('/', validate('query', SearchQuerySchema), async (c) => {
 
   const [{ summaries }, window, blockedAuthors] = await Promise.all([
     readTopicDirectory(bucket),
-    listCandidates(bucket, SEARCH_SCAN_LIMIT),
+    listCandidates(bucket, SEARCH_SCAN_LIMIT, undefined, { includeRaw: c.var.violentMode }),
     blockedIdsFor(bucket, c.var.viewerId),
   ]);
 
@@ -70,6 +70,10 @@ searchRoutes.get('/', validate('query', SearchQuerySchema), async (c) => {
       // Hidden posts are already dropped from the candidate scan by metadata,
       // but search reads bodies, so an in-flight hide is caught here as well.
       if (post.hiddenAt) return false;
+      // Same belt-and-braces for 暴力模式 content. The metadata filter above is
+      // the real one; this catches a post whose flag was written between the
+      // list and the read.
+      if (post.raw && !c.var.violentMode) return false;
 
       return (
         matchesText(post.text, needle) ||

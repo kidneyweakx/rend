@@ -64,6 +64,15 @@ function RootNavigator() {
           />
         </Stack.Protected>
 
+        {/* 聯邦訂閱. The directory is readable as a guest — it is a list of
+            other people's public servers — but subscribing writes to an
+            account, so those two screens need one. */}
+        <Stack.Screen name="source/discover" options={{ title: t('directory.title') }} />
+        <Stack.Protected guard={session !== null}>
+          <Stack.Screen name="source/add" options={{ title: t('sources.add.title') }} />
+          <Stack.Screen name="source/[id]" options={{ title: t('sources.title') }} />
+        </Stack.Protected>
+
         <Stack.Protected guard={session === null}>
           <Stack.Screen name="sign-in" options={{ headerShown: false }} />
         </Stack.Protected>

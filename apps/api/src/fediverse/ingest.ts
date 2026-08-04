@@ -65,13 +65,58 @@ function truncate(text: string): string {
   return `${[...text].slice(0, POST_MAX_LENGTH - 1).join('')}…`;
 }
 
-export function ingestNote(note: RemoteNote, category: PostCategory): IngestResult {
+/**
+ * `allowRaw` — 暴力模式 is on for somebody, so a hot post comes in instead of
+ * being refused.
+ *
+ * It is imported *uncooled*, not cooled-and-relabelled: `text` stays the words
+ * the author wrote, `softenedBy` is `'none'`, and `heat` is the real reading.
+ * Rewriting it and calling it softened would be the version of this that lies.
+ *
+ * The post is marked `raw`, and every read path filters those out unless the
+ * account asking has the mode on. This changes what an opted-in account can
+ * *see*; it changes nothing about what anyone may publish — the compose 422 on
+ * a hot draft is untouched, and so is 宵夜模式.
+ */
+export function ingestNote(
+  note: RemoteNote,
+  category: PostCategory,
+  { allowRaw = false }: { allowRaw?: boolean } = {}
+): IngestResult {
   const text = note.text.trim();
   if (!text) return { ok: false, reason: 'empty' };
 
   // Checked before softening: the question is whether the *original* is a fight,
   // not whether we could rephrase it into something that looks calm.
-  if (analyzeHeat(text).level === 'hot') return { ok: false, reason: 'too_hot' };
+  const heat = analyzeHeat(text);
+  if (heat.level === 'hot') {
+    if (!allowRaw) return { ok: false, reason: 'too_hot' };
+
+    const body = truncate(text);
+    return {
+      ok: true,
+      post: {
+        id: createPostId(Number.isFinite(note.createdAt) ? note.createdAt : Date.now()),
+        authorId: remoteAuthorId(note.handle),
+        text: body,
+        originalText: text,
+        category,
+        // The genuine reading of the genuine text. The card damps it visually
+        // on the strength of this, which only works if it is not softened.
+        heat: analyzeHeat(body),
+        softenedBy: 'none',
+        createdAt: Number.isFinite(note.createdAt) ? note.createdAt : Date.now(),
+        topics: checkTopics(note.topics).topics,
+        remote: {
+          objectId: note.objectId,
+          handle: note.handle,
+          host: note.host,
+          url: note.url,
+        },
+        raw: true,
+      },
+    };
+  }
 
   const body = truncate(text);
   const result = soften(body);

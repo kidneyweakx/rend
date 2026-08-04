@@ -22,6 +22,11 @@ export function saveSession(session: Session): void {
   // Signing in ends guest mode. Leaving the flag set would mean a signed-in
   // account still counted as a guest everywhere the two are checked together.
   prefs.remove(PREF_KEYS.guest);
+  // 暴力模式 lives on the account, so signing in on a new phone has to bring the
+  // red theme with it. Without this the server would be serving uncooled posts
+  // into an app that still looks completely normal — which is the one state
+  // this mode must never be in.
+  prefs.set(PREF_KEYS.violentMode, session.violentMode);
 }
 
 export function readGuestSync(): boolean {

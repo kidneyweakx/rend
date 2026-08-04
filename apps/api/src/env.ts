@@ -13,6 +13,8 @@ export interface Env {
   AUTH_RATE_LIMITER?: RateLimit;
   /** Guest-readable routes. See `withViewerLimit` for why this one exists. */
   FEED_RATE_LIMITER?: RateLimit;
+  /** Probing and subscribing to a 聯邦來源 — outbound requests to a host the caller picks. */
+  SOURCES_RATE_LIMITER?: RateLimit;
 
   /** HMAC key for anonymous session tokens. `wrangler secret put SESSION_SECRET`. */
   SESSION_SECRET: string;
@@ -35,13 +37,39 @@ export interface Env {
   FEDIVERSE_DOMAIN?: string;
 
   /**
-   * JSON array of hashtag sources to pull public posts from, e.g.
-   * `[{"host":"mastodon.social","tag":"caturday","category":"cat_calories"}]`
+   * JSON array of sources to pull public posts from. Two entry shapes:
+   *
+   *   {"host":"klog.tw","tag":"貓","category":"cat_calories"}
+   *   {"actor":"@hi176@matters.town","category":"soft_daily"}
+   *
+   * A `tag` entry reads a Mastodon hashtag timeline — cheap, many authors, and
+   * unavailable on instances that turned public timelines off. An `actor` entry
+   * reads one account's ActivityPub outbox, which works on every fediverse
+   * server and is the only way into matters.town and g0v.social.
    *
    * The operator declares which xrend category a source maps to. Nothing here
    * guesses a category from the content — see rule 8.
    */
+  FEDIVERSE_SOURCES?: string;
+
+  /**
+   * The former name of `FEDIVERSE_SOURCES`, still read so a rename does not
+   * silently switch ingest off on an instance that already had it configured.
+   * Ignored when `FEDIVERSE_SOURCES` is set.
+   */
   FEDIVERSE_TAG_SOURCES?: string;
+
+  /**
+   * OAuth redirect URI for 連結帳號 — linking a Mastodon account so posts can
+   * also be published there. The app's scheme plus a path, e.g.
+   * `xrend://oauth/mastodon`.
+   *
+   * Absent ⇒ every `/v1/links` route 404s, same as federation and passkeys. A
+   * client registered against a redirect URI that cannot reach this app is not
+   * a degraded feature: the ceremony always dies at the callback, and it leaves
+   * a registration for a broken app on somebody else's server every time.
+   */
+  MASTODON_LINK_REDIRECT_URI?: string;
 
   /**
    * The domain passkeys are scoped to. Defaults to `FEDIVERSE_DOMAIN`.
@@ -126,5 +154,15 @@ export interface AppBindings {
      * would be noise that eventually gets `!`-ed away.
      */
     viewerId: string | null;
+    /**
+     * 暴力模式 — whether this reader gets the uncooled imports.
+     *
+     * Set by both session middlewares (false for a guest) from the account
+     * record they already read for `tokenEpoch`, so it costs nothing. Every
+     * read path defaults to denying it: a route that forgets to pass it shows
+     * less than it could rather than serving uncooled posts to somebody who
+     * never asked.
+     */
+    violentMode: boolean;
   };
 }

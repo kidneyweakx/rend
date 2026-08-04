@@ -16,8 +16,8 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 
 | Path | Purpose |
 |------|---------|
-| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
-| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub |
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
 | `apps/mobile/` | Expo Router App |
 | `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
 | `apps/mobile/context/ThemeContext.tsx` | 顏色的唯一來源 |
@@ -295,6 +295,14 @@ bun run ios
 | 白天卻只看得到食物 | 伺服器在 `night_snack` 模式；檢查 `feedModeAt()` 和 worker 的時區 |
 | 標籤一直被退回 | `checkTopic` 是零容忍，`analyzeHeat` 抓到任何訊號就退。那是設計 |
 | 搜尋找不到明明存在的舊貼文 | 只掃最近 `SEARCH_SCAN_LIMIT` 則；`scanTruncated` 會是 true，畫面要照實說 |
+| 訂閱了但一直沒東西 | 先看 `lastProblem`。`auth_required` 是那個站關掉未登入讀取（g0v.social 的 tag 永遠是這個），不是網路問題 |
+| 某些訂閱好像永遠不更新 | 每輪只跑 `USER_SOURCES_PER_RUN` 個，看 log 的 `deferred` |
+| 同一篇文章出現兩次 | Matters 一篇會發 `Article` 加一個給 Threads 的 companion `Note`，id 不同 `url` 相同。`dedupeByUrl` 挑 `Article`（**不是挑比較長的 —— companion 反而比較長**），跨輪則靠 `fediverse/urls/` 那個 marker |
+| 訂閱畫面晚上變很空 | 那是宵夜模式，`SourcePostsResponse.mode` 會是 `night_snack` |
+| 連結帳號的路由 404 | `MASTODON_LINK_REDIRECT_URI` 沒設 |
+| App 變紅色 | 暴力模式開著。設定 →「暴力模式」關掉 |
+| 開了暴力模式但沒有沒降溫的貼文 | 要等下一輪 cron。舊的那些當初就被擋掉了，不會回溯補進來 |
+| 沒開暴力模式卻看到沒降溫的貼文 | `includeRaw` 漏傳了，或話題連結少寫 `r` 旗標。這是最嚴重的那種 bug |
 | 系統不跳 passkey 視窗 | `app.json` 的 `ios.associatedDomains` 要跟 `WEBAUTHN_RP_ID` 一致，而且那個網域要真的用 HTTPS 提供 `apple-app-site-association` |
 | Apple 登入一直 401 | `APPLE_AUDIENCES` 要包含 app 的 bundle id。`aud` 不符是**故意**擋掉的 |
 | 登入路由 404 | `WEBAUTHN_RP_ID`（或 `FEDIVERSE_DOMAIN`）/ `APPLE_AUDIENCES` 沒設 |
@@ -386,9 +394,81 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 1. **熱的貼文直接不收。** xrend 不會把一場架降溫之後轉貼；是不接。只有 calm 和 warm 進得來，warm 走跟本地貼文一樣的降溫器。
 2. **原文一定留著，而且一定連得回去。** `originalText` 存原封不動的文字，`remote.url` 指向正本，卡片一定要渲染 `<RemoteAttribution>`。把別人的句子改寫完再把真的那句藏起來，就是替人捏造發言。
-3. **分類由 operator 在設定裡宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_TAG_SOURCES` 裡寫了。
+3. **分類由人宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_SOURCES` 裡寫了。使用者自己加的來源也一樣 —— 訂閱的時候要選分類，第一個註冊的人說了算，後面的人沿用（見下面「聯邦訂閱」）。
 4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— xrend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
 5. 收到 `Delete` 就真的刪掉。
+
+### 兩種進來的方式，不是備援關係
+
+`FEDIVERSE_SOURCES`（舊名 `FEDIVERSE_TAG_SOURCES`，還讀得到）裡有兩種 entry：
+
+- `{"host":"klog.tw","tag":"貓",...}` —— Mastodon 的 hashtag timeline。一次請求換二十則、多個作者，便宜。但那是 **Mastodon 的 client API，不是 ActivityPub**：Misskey 根本沒有這條路徑，而關掉 `timeline_preview` 的站台會對未登入的人回 422。
+- `{"actor":"@hi176@matters.town",...}` —— 一個帳號的 ActivityPub outbox。整個聯邦宇宙都有，是某些站台唯一的入口。
+
+**tag 是一個房間，actor 是一個人。讀不到就讀不到，不要偷偷換另一種代替** —— 那會給人他沒訂的東西。
+
+實測過、而且從網域看不出來的事（`.dev.vars.example` 有完整註記）：
+
+| 站台 | 情況 |
+|------|------|
+| `g0v.social` | 台灣最大的站，**hashtag API 對未登入一律 422**。只能用 `actor` entry 進去，每個帳號的 outbox 都是公開的 |
+| `matters.town` | `matters-gateway-core`，**完全沒有 Mastodon API**。聯邦發佈 2026-07-28 才上線，開的人還很少，所以是涓流不是水流。而且擋連續請求擋得兇，actor 清單不要長 |
+| `klog.tw`、`social.slat.org` | Mastodon，public timeline 開著，中文軟標籤量夠 |
+| `mistyreverie.org` | Misskey。沒有 Mastodon tag API，`actor` 可以 |
+
+**預設清單裡的標籤是刻意挑食物／貓／日常，不是 `#台灣`。** 那個標籤在這些站上幾乎全是政黨和預算的架 —— 正好是 xrend 存在的理由的相反。降溫器不是拿來洗一個本來就不該訂的來源的。
+
+### 聯邦訂閱（`apps/api/src/routes/sources.ts`、`app/(tabs)/sources.tsx`）
+
+使用者自己加來源，讀進來的東西一樣過同一道門。
+
+- **沒探測過就不給訂。** `POST /v1/sources/probe` 會真的去抓一次，回報 `readable`、`problem`、`sampled`/`usable`。這不是謹慎，是誠實：g0v.social 的 tag 永遠是 `auth_required`，憑感覺給一顆訂閱鈕等於發一列永遠空著的東西給人，而且看起來像 xrend 壞了。
+- **`usable: 0` 但 `readable: true` 照樣可以訂。** 安靜的帳號不是壞掉的帳號，畫面照實說。
+- **一個來源一個分類，第一個註冊的人宣告。** 貼文是共用的，兩個分類會變成同一則依讀的人不同而歸檔不同。後來的訂閱者沿用，UI 顯示回傳的那個而不是送出去的那個。
+- **沒人訂的來源會解除註冊**（`srcsubs/<sourceId>/` 空了就刪 registry）。不然 cron 會為了一個沒人持有的訂閱，每十五分鐘去敲別人的伺服器。
+- **每輪有預算，而且會講。** `dueSources` 按 `lastRunAt` 排（沒跑過的排最前），一輪跑 `USER_SOURCES_PER_RUN` 個，`summary.deferred` 報還有幾個沒輪到。**安靜地只服務前十二個，看起來會跟跟得上一模一樣。**
+- **訂閱清單也吃宵夜模式。** `SourcePostsResponse.mode` 就是為了這個。不擋的話，「我只是在看訂閱」就是整個 app 唯一那條規則的破口。
+
+站台目錄（`routes/directory.ts`）代理 FediDB。**照他們的順序出，不重排**：一份別人社群的名單，排序是別人的編輯權，我們自己弄一個榜只會更糟。FediDB 沒有單一網域查詢也沒有搜尋，所以已經知道網域的人走 probe —— 直接問那台伺服器本來就比較準。
+
+### 暴力模式（`routes/account.ts` 的 `PUT /v1/account/violent-mode`）
+
+唯一一個把規則關掉的開關 —— 而且只關掉一半。
+
+**它只改變「你看得到什麼」。** 開了之後 ingest 不再擋掉太吵的貼文，原封不動收進來標成 `raw`，而且**只有開了模式的帳號讀得到**。整個 App 變紅色，因為顏色就是那個提示：畫面上這些字沒有經過降溫器。
+
+**三件它故意不碰的事**，而且要寫在畫面上不是只寫在註解裡：
+
+| 不碰 | 為什麼 |
+|------|--------|
+| 發文的 422 | 「算了啦」沒有旁路，付錢也沒有。`spec.md` B3 說要釘死 |
+| 宵夜模式 | 那條規則的意思就是「伺服器說了算」 |
+| 水豚防捲 | 把使用者的時間賣回給他自己 |
+
+`spec.md` §3.1 把「繞過降溫器」列在**不能賣**的清單上。暴力模式過得了那兩個檢查題（付錢的人在別人畫面上沒有更大聲、免費版沒有變爛），因為它動的是讀取那一側 —— **沒有任何別人的畫面因為你開了它而改變**。這條線很近，改的時候先重讀一次那一節。
+
+實作上要保住的性質：
+
+- **過濾是 default-deny。** `listCandidates` / `listTopicPosts` 的 `includeRaw` 預設 false，忘記傳的路由會**少給**而不是多給。`c.var.violentMode` 由兩個 session middleware 都設（訪客是 false），不是 optional。
+- **話題連結也要帶 `r` 旗標。** 不帶的話 raw 貼文會在 feed 被擋住、卻能從它剛好帶的任何 tag 走進去。
+- **搜尋和訂閱清單多一道 body 層檢查**，補 list 和 read 之間的空窗。
+- **收進來就是不降溫。** `text` 是作者真的寫的字、`softenedBy` 是 `'none'`、`heat` 是真的讀數。改寫完再說它降溫過就是 rule 8 講的那種謊。卡片上有「沒降溫」的 chip。
+- **沒人開就不收。** `anyViolentMode()` 一輪一次 `list({limit:1})`，沒人要的時候檔案庫不會為了以防萬一堆 raw 內容。
+- **`flags/violent/<userId>` 由 `setViolentMode()` 一起維護**，不是各處自己記得寫 —— 跟 `putPost` 寫作者索引同一個理由。
+
+### 連結帳號（`apps/api/src/routes/links.ts`）
+
+連上你在別站的 Mastodon 帳號，發文時可以順便發過去。
+
+- **`MASTODON_LINK_REDIRECT_URI` 沒設就整組 404**，跟 federation、passkey、operator 同一套。註冊在一個回不到 app 的 redirect 上的 OAuth client 不是「比較差」，是每試一次就在別人伺服器上留一個永遠走不完的 app 註冊。
+- **scope 只要 `write:statuses`。** 不是 `write`（含追蹤、封鎖、媒體），更不是 `read` —— 為了發一則貼文拿走人家整條時間軸不合理。要加的話，理由寫在加的那個 commit 裡。
+- **授權開系統瀏覽器（`openAuthSessionAsync`），不是 WebView。** WebView 也能動，同時也讓 xrend 變成一個「合理會外洩 Mastodon 密碼」的地方。
+- **`state` 存 R2、一次性、10 分鐘，過期的也會被消耗掉。** 跟 passkey challenge 同一個形狀同一個理由。它同時帶 userId 和 host，所以 callback 綁在發起它的那個請求上 —— 呼叫端不能改成別的 host，也不能完成別人的授權。
+- **存之前一定 `verifyCredentials`。** 設定畫面上的 handle 要是發 token 那台伺服器確認過的，不是 client 自稱的。
+- **送出去的是 `post.text`（降溫後）**，跟 federate 出去的同一份。送草稿等於推翻作者按下發布時做的選擇。
+- **Cross-post 是每則各自決定，預設關，發完就清掉。** 常駐的「一律同步」會在你早就不想的時候繼續替你發。
+- **token 不會出現在任何回應裡** —— `LinkedAccountSchema` 根本沒有能裝它的欄位。解除連結是刪除不是停用。
+- **Mastodon only。** Misskey 的 API 不一樣，matters.town 是發佈 gateway，只能讀不能寫 —— 畫面直接講，不要給一顆最後一步才失敗的按鈕。
 
 ### 已知限制：降溫器只懂中文
 

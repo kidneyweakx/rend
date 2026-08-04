@@ -9,6 +9,7 @@ import * as v from 'valibot';
 import { AuthMethodSchema } from './auth';
 import { POST_CATEGORIES } from './categories';
 import { REACTION_KINDS } from './reactions';
+import { SOURCE_KINDS } from './sources';
 import { MAX_TOPICS_PER_POST, TOPIC_MAX_LENGTH } from './topics';
 
 /** Long enough for a thought, short enough that nobody writes a manifesto. */
@@ -124,6 +125,19 @@ export const PostSchema = v.object({
   /** `null` for a post written in xrend. */
   remote: v.nullable(RemoteOriginSchema),
   /**
+   * Imported without being cooled — 暴力模式 content.
+   *
+   * Normally impossible: a hot post is refused at the door rather than softened
+   * and reposted. These exist only because somebody turned 暴力模式 on, and the
+   * server keeps them out of every other account's feed, topics and search.
+   *
+   * `text` on a raw post is the author's actual words, `softenedBy` is `'none'`
+   * and `heat.level` is usually `'hot'` — so the card can damp it visually and
+   * say what it is. A raw post that renders like a cooled one would be the lie:
+   * `softenedBy` says what happened, always (rule 8).
+   */
+  raw: v.boolean(),
+  /**
    * True when reports pulled this post out of circulation.
    *
    * Always false in a feed, topic or search response — those never rank a hidden
@@ -141,6 +155,17 @@ export const CreatePostInputSchema = v.object({
   /** Keep the pre-softening text so readers can long-press to see 原文. */
   keepOriginal: v.optional(v.boolean(), true),
   topics: v.optional(v.pipe(v.array(TopicSchema), v.maxLength(MAX_TOPICS_PER_POST)), []),
+  /**
+   * Hosts of linked accounts to also publish this to.
+   *
+   * What goes out is the *softened* text, the same as what federates from this
+   * instance — you asked xrend to publish, and sending the draft it cooled
+   * would be overruling the choice you made by publishing here at all.
+   *
+   * Empty by default: cross-posting is per-post and opt-in, never a standing
+   * setting that quietly keeps mirroring you somewhere.
+   */
+  crossPostTo: v.optional(v.pipe(v.array(v.string()), v.maxLength(4)), []),
 });
 
 export const ReactInputSchema = v.object({
@@ -232,6 +257,39 @@ export const SessionSchema = v.object({
    * lost device away from being gone, so Settings nudges toward adding another.
    */
   authMethods: v.array(AuthMethodSchema),
+  /**
+   * 暴力模式 — this account reads the fediverse uncooled.
+   *
+   * Read-side only, and the server is the authority. It changes what *you* see,
+   * never what anyone else sees, and never what may be published: the compose
+   * 422 on a hot draft, 宵夜模式 and the 防捲 lock are all untouched by it. See
+   * `routes/account.ts`.
+   */
+  violentMode: v.boolean(),
+});
+
+/**
+ * 暴力模式 の on/off.
+ *
+ * Its own route rather than a general settings blob, because it is the one
+ * preference that changes what the server will serve — every other setting is
+ * the client's business.
+ */
+export const ViolentModeInputSchema = v.object({
+  enabled: v.boolean(),
+});
+
+export const ViolentModeResponseSchema = v.object({
+  enabled: v.boolean(),
+  /**
+   * How many uncooled posts are in the archive right now.
+   *
+   * A real count from a real scan, or `null` when the scan hit its bound —
+   * never an estimate. Turning the mode on and seeing 0 is a legitimate answer
+   * (the next cron round is when they arrive), and it has to be tellable apart
+   * from "we did not look".
+   */
+  rawPosts: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
 });
 
 /**
@@ -244,6 +302,202 @@ export const SessionSchema = v.object({
  */
 export const SessionTokenSchema = v.object({
   token: v.string(),
+});
+
+/* ── 聯邦訂閱 ─────────────────────────────────────────────────────────────── */
+
+export const SourceKindSchema = v.picklist(SOURCE_KINDS);
+
+export const SourceRefSchema = v.variant('kind', [
+  v.object({ kind: v.literal('tag'), host: v.string(), tag: v.string() }),
+  v.object({ kind: v.literal('actor'), host: v.string(), user: v.string() }),
+]);
+
+/**
+ * Why a source cannot be read, in the words we are willing to stand behind.
+ *
+ * `auth_required` is its own case rather than folded into `unreachable` because
+ * it is the common one and the honest one: g0v.social serves 422 to anonymous
+ * callers on every timeline endpoint, and telling someone "we couldn't reach it"
+ * would send them off to check their spelling of a hostname that is fine.
+ */
+export const SourceProblemSchema = v.picklist([
+  'unreachable',
+  'auth_required',
+  'not_found',
+  /** Reached it, but it does not serve this kind of source. */
+  'unsupported',
+  /** Reached it and it works — there is just nothing public there right now. */
+  'empty',
+]);
+
+export const SourceProbeResponseSchema = v.object({
+  source: SourceRefSchema,
+  id: v.string(),
+  label: v.string(),
+  readable: v.boolean(),
+  /** `null` exactly when `readable` is true. */
+  problem: v.nullable(SourceProblemSchema),
+  /**
+   * Server software, from nodeinfo. `null` when nodeinfo was not served or not
+   * read — never inferred from the URL shape.
+   */
+  software: v.nullable(v.string()),
+  /**
+   * Posts this probe actually saw and could have imported, out of `sampled`.
+   *
+   * Both numbers are real counts from the one request the probe made, not an
+   * estimate of what the source holds. A source with `usable: 0` is subscribable
+   * — it may simply be quiet — and the UI says so rather than implying volume.
+   */
+  usable: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  sampled: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  checkedAt: v.pipe(v.number(), v.integer()),
+});
+
+export const SourceSummarySchema = v.object({
+  id: v.string(),
+  source: SourceRefSchema,
+  /** `#貓 · klog.tw`. Rendered as-is; the app does not rebuild it. */
+  label: v.string(),
+  /**
+   * Which xrend category this source's posts land in.
+   *
+   * Declared by whoever registered the source, never inferred from the content —
+   * the same rule the operator's own sources follow. A later subscriber adopts
+   * the standing declaration rather than overriding it, so one source cannot be
+   * two categories at once depending on who is reading.
+   */
+  category: PostCategorySchema,
+  addedAt: v.pipe(v.number(), v.integer()),
+  /**
+   * When ingest last completed a round against this source, and what it got.
+   * `null` before the first round — the UI says 「還沒抓過」 rather than 0.
+   */
+  lastRunAt: v.nullable(v.pipe(v.number(), v.integer())),
+  lastImported: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  /** The failure from the last round, if it failed. Shown verbatim. */
+  lastProblem: v.nullable(SourceProblemSchema),
+});
+
+export const SubscriptionsResponseSchema = v.object({
+  sources: v.array(SourceSummarySchema),
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
+/**
+ * One subscribed source's posts, newest first.
+ *
+ * Carries `mode` because 宵夜模式 applies here too. A subscription reader that
+ * kept serving everything after 23:00 would be the hole in the one rule the
+ * whole app is built around — 「我只是在看訂閱」 is exactly how you end up
+ * scrolling at 2am. When the mode is `night_snack` this list is food only, and
+ * the screen says so rather than looking mysteriously short.
+ */
+export const SourcePostsResponseSchema = v.object({
+  source: SourceSummarySchema,
+  posts: v.array(PostSchema),
+  nextCursor: v.nullable(v.string()),
+  mode: FeedModeSchema,
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
+/** What `POST /v1/sources` answers: the registration as it now stands. */
+export const SubscribeResponseSchema = v.object({
+  source: SourceSummarySchema,
+});
+
+export const SubscribeInputSchema = v.object({
+  source: SourceRefSchema,
+  /**
+   * Only used when nobody has registered this source yet. When it already
+   * exists, the response carries the standing category and this is ignored —
+   * see `SourceSummary.category`.
+   */
+  category: PostCategorySchema,
+});
+
+/**
+ * One server, as FediDB describes it.
+ *
+ * Every field is copied from their payload or omitted; nothing is derived. The
+ * counts are FediDB's, sampled whenever they last crawled, which is why
+ * `lastSeenAt` travels with them — a stale count presented as current is the
+ * kind of confident-looking number rule 8 exists to stop.
+ */
+export const DirectoryServerSchema = v.object({
+  domain: v.string(),
+  software: v.nullable(v.string()),
+  description: v.nullable(v.string()),
+  users: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  monthlyActive: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  posts: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  openRegistration: v.nullable(v.boolean()),
+  lastSeenAt: v.nullable(v.pipe(v.number(), v.integer())),
+});
+
+export const DirectoryResponseSchema = v.object({
+  servers: v.array(DirectoryServerSchema),
+  /** FediDB's opaque cursor. `null` at the end of the list. */
+  nextCursor: v.nullable(v.string()),
+  /** Named so the UI can credit it — this is somebody else's index, not ours. */
+  provider: v.literal('fedidb.org'),
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
+/* ── 連結的帳號 ───────────────────────────────────────────────────────────── */
+
+/**
+ * An account on another server that this xrend account has connected, and can
+ * publish as.
+ *
+ * The token behind it never appears here. What the app needs is who you are
+ * over there and when you connected — the credential itself has no business
+ * leaving the Worker, and a shape that cannot carry it cannot leak it.
+ */
+export const LinkedAccountSchema = v.object({
+  host: v.string(),
+  /** `@someone@klog.tw`, as that server spells it. */
+  handle: v.string(),
+  /** The display name over there, when the server gave one. */
+  name: v.nullable(v.string()),
+  linkedAt: v.pipe(v.number(), v.integer()),
+});
+
+export const LinkedAccountsResponseSchema = v.object({
+  accounts: v.array(LinkedAccountSchema),
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
+export const StartLinkInputSchema = v.object({
+  host: v.pipe(v.string(), v.trim(), v.minLength(3), v.maxLength(253)),
+});
+
+export const StartLinkResponseSchema = v.object({
+  /** Open this in a real browser session — never a webview you control. */
+  authorizeUrl: v.string(),
+  /** Echoed back on completion; the server checks it and burns it. */
+  state: v.string(),
+  host: v.string(),
+});
+
+export const CompleteLinkInputSchema = v.object({
+  code: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2048)),
+  state: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+});
+
+/**
+ * Where a post went besides xrend.
+ *
+ * Reported per host with whether it actually landed. A cross-post that failed
+ * has to say so — the xrend post exists either way, and quietly implying it
+ * reached somewhere it did not is the same class of lie as a fake count.
+ */
+export const CrossPostResultSchema = v.object({
+  host: v.string(),
+  delivered: v.boolean(),
+  /** The canonical URL over there, when it worked. */
+  url: v.nullable(v.string()),
 });
 
 export const ErrorResponseSchema = v.object({
@@ -266,5 +520,22 @@ export type FeedQuery = v.InferOutput<typeof FeedQuerySchema>;
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>;
 export type AuthoredPostsResponse = v.InferOutput<typeof AuthoredPostsResponseSchema>;
 export type Session = v.InferOutput<typeof SessionSchema>;
+export type ViolentModeInput = v.InferOutput<typeof ViolentModeInputSchema>;
+export type ViolentModeResponse = v.InferOutput<typeof ViolentModeResponseSchema>;
 export type SessionToken = v.InferOutput<typeof SessionTokenSchema>;
+export type SourceProblem = v.InferOutput<typeof SourceProblemSchema>;
+export type SourceProbeResponse = v.InferOutput<typeof SourceProbeResponseSchema>;
+export type SourceSummary = v.InferOutput<typeof SourceSummarySchema>;
+export type SubscriptionsResponse = v.InferOutput<typeof SubscriptionsResponseSchema>;
+export type SourcePostsResponse = v.InferOutput<typeof SourcePostsResponseSchema>;
+export type SubscribeInput = v.InferOutput<typeof SubscribeInputSchema>;
+export type SubscribeResponse = v.InferOutput<typeof SubscribeResponseSchema>;
+export type LinkedAccount = v.InferOutput<typeof LinkedAccountSchema>;
+export type LinkedAccountsResponse = v.InferOutput<typeof LinkedAccountsResponseSchema>;
+export type StartLinkInput = v.InferOutput<typeof StartLinkInputSchema>;
+export type StartLinkResponse = v.InferOutput<typeof StartLinkResponseSchema>;
+export type CompleteLinkInput = v.InferOutput<typeof CompleteLinkInputSchema>;
+export type CrossPostResult = v.InferOutput<typeof CrossPostResultSchema>;
+export type DirectoryServer = v.InferOutput<typeof DirectoryServerSchema>;
+export type DirectoryResponse = v.InferOutput<typeof DirectoryResponseSchema>;
 export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;

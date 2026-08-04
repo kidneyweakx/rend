@@ -8,6 +8,7 @@ import {
   parseAuthorLinkKey,
   postIdFromKey,
   postKey,
+  sourcePostKey,
 } from './keys';
 
 /** What actually sits in R2 under `posts/<id>.json`. */
@@ -31,6 +32,29 @@ export interface StoredPost {
   topics: string[];
   /** Set when the post arrived over ActivityPub rather than from this app. */
   remote?: RemoteOrigin | null;
+  /**
+   * Which 聯邦來源 pulled this in, when one did.
+   *
+   * Stored on the post rather than only written as an index entry by the ingest
+   * for the same reason authorship is: `putPost` can then write the link
+   * itself, so hiding and restoring a post — both of which go back through
+   * `putPost` — cannot quietly drop it out of the source list it belongs to.
+   */
+  sourceId?: string | null;
+  /**
+   * Imported without being cooled — 暴力模式 content.
+   *
+   * Only the ingest ever sets this, and only while some account has the mode
+   * on. `text` is then the author's real words, `softenedBy` is `'none'`, and
+   * `heat` is the genuine (usually hot) reading — nothing here pretends a
+   * rewrite happened.
+   *
+   * Mirrored into customMetadata as `r`, so the feed's candidate scan drops
+   * these for everyone else without opening a single object. Same trick as
+   * `hiddenAt`, and for a stricter reason: a leak here shows somebody content
+   * the whole product exists to not show them.
+   */
+  raw?: boolean;
   /**
    * When enough distinct people reported this post for it to be pulled pending
    * review. Hidden posts stay in the bucket — the author can still see and
@@ -74,14 +98,26 @@ function toMeta(post: StoredPost): Record<string, string> {
   // On the metadata rather than only in the body, so the candidate scan drops
   // hidden posts during `list()` without opening a single object.
   if (post.hiddenAt) record.x = '1';
+  // Same trick for uncooled imports, and the filter that depends on it is the
+  // one that must not fail open — see `toCandidate`.
+  if (post.raw) record.r = '1';
   return record;
 }
 
-function toCandidate(id: string, meta: Record<string, string> | undefined): PostCandidate | null {
+function toCandidate(
+  id: string,
+  meta: Record<string, string> | undefined,
+  includeRaw: boolean
+): PostCandidate | null {
   if (!meta) return null;
   // Reported into hiding — never a feed, topic or search candidate again unless
   // the operator clears it.
   if (meta.x === '1') return null;
+  // 暴力模式 content. Default-deny: the flag has to be explicitly requested by a
+  // viewer whose account has the mode on, so a caller that forgets to pass it
+  // shows less than it could rather than showing uncooled posts to somebody who
+  // never asked for them.
+  if (meta.r === '1' && !includeRaw) return null;
   const category = meta.c;
   const authorId = meta.a;
   const heat = Number.parseFloat(meta.h ?? '');
@@ -108,6 +144,8 @@ export async function putPost(bucket: R2Bucket, post: StoredPost): Promise<void>
     // Zero-byte: the id carries the timestamp and the body is one GET away, so
     // there is nothing to duplicate here and nothing to keep in sync.
     bucket.put(authorLinkKey(post.authorId, post.id), ''),
+    // Same deal for the 聯邦來源 that pulled it in, when there was one.
+    ...(post.sourceId ? [bucket.put(sourcePostKey(post.sourceId, post.id), '')] : []),
   ]);
 }
 
@@ -127,6 +165,8 @@ function hydrate(raw: unknown): StoredPost {
     topics: Array.isArray(stored.topics) ? stored.topics : [],
     remote: stored.remote ?? null,
     hiddenAt: stored.hiddenAt ?? null,
+    sourceId: stored.sourceId ?? null,
+    raw: stored.raw === true,
   };
 }
 
@@ -207,6 +247,34 @@ export async function listHiddenPosts(
 /** 4000 objects scanned per request. Enough to be useful, bounded enough to return. */
 const MAX_HIDDEN_LIST_CALLS = 4;
 
+/**
+ * How many uncooled posts are in the archive.
+ *
+ * Counted from customMetadata, so it opens nothing. Returns `null` rather than
+ * a partial total when the scan hits its bound — a number that silently means
+ * "at least this many" is the kind of confident-looking figure rule 8 exists to
+ * stop, and the screen has copy for both cases.
+ */
+export async function countRawPosts(bucket: R2Bucket): Promise<number | null> {
+  let total = 0;
+  let cursor: string | undefined;
+
+  for (let call = 0; call < MAX_HIDDEN_LIST_CALLS; call += 1) {
+    const listed: R2Objects = await bucket.list({
+      prefix: POSTS_PREFIX,
+      limit: 1000,
+      cursor,
+      include: ['customMetadata'],
+    });
+    for (const object of listed.objects) {
+      if (object.customMetadata?.r === '1') total += 1;
+    }
+    if (!listed.truncated) return total;
+    cursor = listed.cursor;
+  }
+  return null;
+}
+
 export async function getPost(bucket: R2Bucket, postId: string): Promise<StoredPost | null> {
   const object = await bucket.get(postKey(postId));
   if (!object) return null;
@@ -224,10 +292,11 @@ export async function getPosts(bucket: R2Bucket, ids: readonly string[]): Promis
  * every caller has already done.
  */
 export async function deletePost(bucket: R2Bucket, post: StoredPost): Promise<void> {
-  // Link first: a run that dies between the two leaves a link pointing at a
+  // Links first: a run that dies between the two leaves a link pointing at a
   // post that is gone, which `listAuthorPosts` drops silently. The other order
   // leaves a live post nobody can find in their own list.
   await bucket.delete(authorLinkKey(post.authorId, post.id));
+  if (post.sourceId) await bucket.delete(sourcePostKey(post.sourceId, post.id));
   await bucket.delete(postKey(post.id));
 }
 
@@ -287,7 +356,8 @@ export interface CandidateWindow {
 export async function listCandidates(
   bucket: R2Bucket,
   wanted: number,
-  cursor?: string
+  cursor?: string,
+  { includeRaw = false }: { includeRaw?: boolean } = {}
 ): Promise<CandidateWindow> {
   const candidates: PostCandidate[] = [];
   let nextCursor: string | null = cursor ?? null;
@@ -307,7 +377,7 @@ export async function listCandidates(
     for (const object of listed.objects) {
       const id = postIdFromKey(object.key);
       if (!id) continue;
-      const candidate = toCandidate(id, object.customMetadata);
+      const candidate = toCandidate(id, object.customMetadata, includeRaw);
       if (candidate) candidates.push(candidate);
     }
 

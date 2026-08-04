@@ -122,6 +122,8 @@ function bearerFrom(header: string | undefined): string | null {
  * the file for why that cost is on reads too.
  */
 async function authenticate(c: Context<AppBindings>, token: string): Promise<string> {
+  // Also sets `violentMode` from the record it already has to read — see the
+  // note on that variable in env.ts.
   const secret = c.env.SESSION_SECRET;
   if (!secret) {
     throw new Error('SESSION_SECRET is not configured — run `wrangler secret put SESSION_SECRET`.');
@@ -139,6 +141,7 @@ async function authenticate(c: Context<AppBindings>, token: string): Promise<str
     throw unauthorized('This session was signed out.');
   }
 
+  c.set('violentMode', user.violentMode === true);
   return claims.userId;
 }
 
@@ -170,6 +173,10 @@ export const optionalSession = createMiddleware<AppBindings>(async (c, next) => 
   const token = bearerFrom(c.req.header('authorization'));
   if (!token) {
     c.set('viewerId', null);
+    // A guest never gets 暴力模式 content. Set explicitly rather than left
+    // undefined, so the read paths cannot accidentally treat "no claim" as
+    // "unset, therefore allowed".
+    c.set('violentMode', false);
     await next();
     return;
   }

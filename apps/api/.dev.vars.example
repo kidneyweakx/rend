@@ -16,8 +16,35 @@ OPERATOR_TOKEN=local-operator-only
 # xrend category it maps to — nothing infers one from the content. Public posts
 # only; hot ones are refused rather than cooled and reposted.
 #
+# Two entry shapes:
+#   {"host":"klog.tw","tag":"貓","category":"cat_calories"}
+#     A Mastodon hashtag timeline. One request, many authors. Only works where
+#     the instance serves public timelines to anonymous callers.
+#   {"actor":"@hi176@matters.town","category":"soft_daily"}
+#     One account's ActivityPub outbox. Works on every fediverse server, and is
+#     the only way into some of them.
+#
+# The Taiwanese set below was picked by actually reading each one. Notes worth
+# keeping, because they are not guessable from the domain:
+#
+#   klog.tw, social.slat.org  Mastodon, public timelines on. The tags here are
+#                             deliberately food/cat/daily rather than #台灣 —
+#                             that tag is almost entirely party politics and
+#                             budget fights, which is the feed xrend exists to
+#                             not be.
+#   taiwan.wtf                Mastodon, works, but nearly empty on soft tags.
+#   g0v.social                The biggest Taiwanese instance, and its hashtag
+#                             API answers 422 to anyone not logged in. Its
+#                             per-account outboxes are public, so reach it with
+#                             `actor` entries — any g0v.social handle works.
+#   matters.town              An ActivityPub gateway with no Mastodon API at
+#                             all. Federation shipped 2026-07-28 and adoption
+#                             is still tiny, so expect a trickle. It also rate
+#                             limits hard; keep the actor list short.
+#   mistyreverie.org          Misskey. No Mastodon tag API; `actor` works.
+#
 # Pull a round immediately with `bun run ingest` instead of waiting for the cron.
-FEDIVERSE_TAG_SOURCES=[{"host":"mastodon.social","tag":"caturday","category":"cat_calories"},{"host":"mastodon.social","tag":"catsofmastodon","category":"cat_calories"},{"host":"mstdn.jp","tag":"猫","category":"cat_calories"},{"host":"mastodon.social","tag":"food","category":"food_treaty"},{"host":"mstdn.jp","tag":"飯テロ","category":"food_treaty"},{"host":"mastodon.social","tag":"todayilearned","category":"useless_fact"},{"host":"mastodon.social","tag":"uselessfacts","category":"useless_fact"},{"host":"mastodon.social","tag":"slowliving","category":"soft_daily"}]
+FEDIVERSE_SOURCES=[{"host":"klog.tw","tag":"貓","category":"cat_calories"},{"host":"klog.tw","tag":"美食","category":"food_treaty"},{"host":"klog.tw","tag":"甜點","category":"food_treaty"},{"host":"klog.tw","tag":"植物","category":"soft_daily"},{"host":"klog.tw","tag":"日常","category":"soft_daily"},{"host":"social.slat.org","tag":"貓","category":"cat_calories"},{"host":"social.slat.org","tag":"美食","category":"food_treaty"},{"host":"social.slat.org","tag":"料理","category":"food_treaty"},{"host":"social.slat.org","tag":"宵夜","category":"food_treaty"},{"host":"taiwan.wtf","tag":"日常","category":"soft_daily"},{"actor":"@hi176@matters.town","category":"soft_daily"},{"actor":"@mashbean@matters.town","category":"soft_daily"},{"actor":"@slat@social.slat.org","category":"useless_fact"},{"actor":"@toy_people@mistyreverie.org","category":"useless_fact"},{"host":"mastodon.social","tag":"caturday","category":"cat_calories"},{"host":"mstdn.jp","tag":"猫","category":"cat_calories"},{"host":"mastodon.social","tag":"uselessfacts","category":"useless_fact"},{"host":"mastodon.social","tag":"slowliving","category":"soft_daily"}]
 
 # Needed for the ActivityPub routes and as the passkey rpID fallback.
 FEDIVERSE_DOMAIN=xrend.local.test

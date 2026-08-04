@@ -35,6 +35,14 @@ export interface StoredUser {
    * revocation a stateless bearer token allows.
    */
   tokenEpoch: number;
+  /**
+   * 暴力模式 — serve this account the uncooled imports.
+   *
+   * On the account record rather than in a client preference because it decides
+   * what the *server* returns, and `requireSession` already reads this record on
+   * every request for `tokenEpoch`, so reading it costs nothing extra.
+   */
+  violentMode?: boolean;
 }
 
 /**
@@ -48,6 +56,9 @@ function hydrate(raw: unknown): StoredUser {
   return {
     ...stored,
     tokenEpoch: Number.isSafeInteger(stored.tokenEpoch) ? stored.tokenEpoch : 0,
+    // Defaults off, so a record written before the mode existed reads as an
+    // account that has not asked for uncooled content — which it has not.
+    violentMode: stored.violentMode === true,
   };
 }
 
@@ -105,6 +116,51 @@ export async function bumpTokenEpoch(bucket: R2Bucket, userId: string): Promise<
     httpMetadata: { contentType: 'application/json' },
   });
   return updated.tokenEpoch;
+}
+
+/**
+ * 暴力模式 の on/off, plus the registry entry the ingest reads.
+ *
+ * The zero-byte `flags/violent/<userId>` object exists so the cron can answer
+ * "does anyone want uncooled imports?" with one `list({ limit: 1 })` instead of
+ * scanning every account record. Kept in step with the flag here, in the one
+ * function that sets it, rather than by each caller remembering — same reason
+ * `putPost` writes the author index.
+ */
+export async function setViolentMode(
+  bucket: R2Bucket,
+  userId: string,
+  enabled: boolean
+): Promise<StoredUser | null> {
+  const user = await getUser(bucket, userId);
+  if (!user) return null;
+
+  const updated: StoredUser = { ...user, violentMode: enabled };
+  await bucket.put(userKey(userId), JSON.stringify(updated), {
+    httpMetadata: { contentType: 'application/json' },
+  });
+
+  await (enabled
+    ? bucket.put(violentFlagKey(userId), '')
+    : bucket.delete(violentFlagKey(userId)));
+
+  return updated;
+}
+
+export function violentFlagKey(userId: string): string {
+  return `flags/violent/${userId}`;
+}
+
+/**
+ * Is anyone asking for uncooled imports?
+ *
+ * The ingest calls this once per round. False means the cooler's refusal stands
+ * for everything that comes in, which is the default and stays the default —
+ * the archive does not accumulate raw content just in case.
+ */
+export async function anyViolentMode(bucket: R2Bucket): Promise<boolean> {
+  const listed = await bucket.list({ prefix: 'flags/violent/', limit: 1 });
+  return listed.objects.length > 0;
 }
 
 /** Handles are derived, not stored — see `handleFor` in @repo/core. */

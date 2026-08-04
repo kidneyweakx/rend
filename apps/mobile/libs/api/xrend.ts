@@ -4,24 +4,46 @@
 import {
   AuthoredPostsResponseSchema,
   BlockListSchema,
+  DirectoryResponseSchema,
   FeedResponseSchema,
+  LinkedAccountSchema,
+  LinkedAccountsResponseSchema,
   PostSchema,
+  StartLinkResponseSchema,
   ReportResultSchema,
   SearchResponseSchema,
   SoftenResultSchema,
+  SourcePostsResponseSchema,
+  SourceProbeResponseSchema,
+  SubscribeResponseSchema,
+  SubscriptionsResponseSchema,
   TopicDirectoryResponseSchema,
+  ViolentModeResponseSchema,
+  sourceId,
   type AuthoredPostsResponse,
   type CreatePostInput,
+  type DirectoryResponse,
   type FeedResponse,
+  type LinkedAccount,
+  type LinkedAccountsResponse,
   type Post,
+  type PostCategory,
+  type StartLinkResponse,
   type ReactionKind,
   type BlockList,
   type ReportReason,
   type ReportResult,
   type SearchResponse,
   type SoftenResult,
+  type SourcePostsResponse,
+  type SourceProbeResponse,
+  type SourceRef,
+  type SourceSummary,
+  type SubscriptionsResponse,
   type TopicDirectoryResponse,
+  type ViolentModeResponse,
 } from '@repo/core';
+import * as v from 'valibot';
 import { apiRequest } from './client';
 import { optionalToken as guestToken, requireToken as token } from './session';
 
@@ -190,6 +212,161 @@ export async function softenDraft(text: string, signal?: AbortSignal): Promise<S
     body: { text },
     token: token(),
     schema: SoftenResultSchema,
+    signal,
+  });
+}
+
+/* ── 聯邦訂閱 ─────────────────────────────────────────────────────────────── */
+
+/** Everywhere this account is reading from. */
+export async function fetchSubscriptions(signal?: AbortSignal): Promise<SubscriptionsResponse> {
+  return apiRequest('/v1/sources', {
+    token: token(),
+    schema: SubscriptionsResponseSchema,
+    signal,
+  });
+}
+
+/**
+ * Go and look at a source before offering to subscribe to it.
+ *
+ * The server actually fetches, so this is slow and rate limited — but it is the
+ * only way to know. Half the fediverse cannot be read without an account there:
+ * g0v.social answers `auth_required` for any hashtag, and matters.town has no
+ * hashtag API at all. Offering a subscribe button without checking would hand
+ * someone a row that stays empty forever.
+ */
+export async function probeSource(
+  source: SourceRef,
+  signal?: AbortSignal
+): Promise<SourceProbeResponse> {
+  return apiRequest('/v1/sources/probe', {
+    method: 'POST',
+    body: { source },
+    token: token(),
+    schema: SourceProbeResponseSchema,
+    signal,
+  });
+}
+
+/**
+ * Subscribe. The response carries the source's standing category, which may not
+ * be the one that was asked for — first registrant declares it, and everyone
+ * after adopts it. Show what came back, not what was sent.
+ */
+export async function subscribeToSource(
+  source: SourceRef,
+  category: PostCategory
+): Promise<SourceSummary> {
+  const response = await apiRequest('/v1/sources', {
+    method: 'POST',
+    body: { source, category },
+    token: token(),
+    schema: SubscribeResponseSchema,
+  });
+  return response.source;
+}
+
+export async function unsubscribeFromSource(source: SourceRef): Promise<void> {
+  await apiRequest(`/v1/sources/${encodeURIComponent(sourceId(source))}`, {
+    method: 'DELETE',
+    token: token(),
+  });
+}
+
+/** One source's posts, newest first. Still obeys 宵夜模式 — see `mode`. */
+export async function fetchSourcePosts(
+  id: string,
+  { cursor, limit = 20, signal }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}
+): Promise<SourcePostsResponse> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor) query.set('cursor', cursor);
+
+  return apiRequest(`/v1/sources/${encodeURIComponent(id)}/posts?${query.toString()}`, {
+    token: guestToken(),
+    schema: SourcePostsResponseSchema,
+    signal,
+  });
+}
+
+/**
+ * 暴力模式 on/off.
+ *
+ * The server is the authority: it decides what the feed actually returns, and
+ * it is what makes the next ingest round stop refusing hot posts. The app
+ * mirrors the flag only so the red theme is on the first frame.
+ */
+export async function setViolentMode(enabled: boolean): Promise<ViolentModeResponse> {
+  return apiRequest('/v1/account/violent-mode', {
+    method: 'PUT',
+    body: { enabled },
+    token: token(),
+    schema: ViolentModeResponseSchema,
+  });
+}
+
+/* ── 連結帳號 ─────────────────────────────────────────────────────────────── */
+
+/** Accounts elsewhere this account can publish as. Never carries the tokens. */
+export async function fetchLinkedAccounts(signal?: AbortSignal): Promise<LinkedAccountsResponse> {
+  return apiRequest('/v1/links', {
+    token: token(),
+    schema: LinkedAccountsResponseSchema,
+    signal,
+  });
+}
+
+/**
+ * Begin an OAuth link. Returns the URL to open in a real browser session.
+ *
+ * The server registers xrend on that instance if it has never seen us, so the
+ * first person to link an account on a given host pays for one extra round
+ * trip. Everyone after reuses the same client.
+ */
+export async function startAccountLink(host: string): Promise<StartLinkResponse> {
+  return apiRequest('/v1/links/start', {
+    method: 'POST',
+    body: { host },
+    token: token(),
+    schema: StartLinkResponseSchema,
+  });
+}
+
+export async function completeAccountLink(code: string, state: string): Promise<LinkedAccount> {
+  const response = await apiRequest('/v1/links/complete', {
+    method: 'POST',
+    body: { code, state },
+    token: token(),
+    schema: v.object({ account: LinkedAccountSchema }),
+  });
+  return response.account;
+}
+
+export async function unlinkAccount(host: string): Promise<void> {
+  await apiRequest(`/v1/links/${encodeURIComponent(host)}`, {
+    method: 'DELETE',
+    token: token(),
+  });
+}
+
+/**
+ * A page of fediverse servers, from FediDB.
+ *
+ * Their index, their ordering, their numbers — the screen credits them and does
+ * not re-rank. See the API route for why xrend proxies it instead of the app
+ * calling fedidb.org directly.
+ */
+export async function fetchDirectory(
+  { cursor, software, signal }: { cursor?: string | null; software?: string; signal?: AbortSignal } = {}
+): Promise<DirectoryResponse> {
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  if (software) query.set('software', software);
+
+  const suffix = query.toString();
+  return apiRequest(`/v1/directory/servers${suffix ? `?${suffix}` : ''}`, {
+    token: guestToken(),
+    schema: DirectoryResponseSchema,
     signal,
   });
 }

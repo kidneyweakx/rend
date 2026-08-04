@@ -1,6 +1,6 @@
 // A tiny in-memory stand-in for the R2 binding.
 //
-// Only the four operations xrend actually uses, and only the parts of their
+// Only the operations xrend actually uses, and only the parts of their
 // contracts it depends on: `list` returns keys in lexicographic order (which is
 // what the whole key layout leans on) and `include: ['customMetadata']` returns
 // the metadata.
@@ -31,6 +31,13 @@ export function createFakeBucket(): R2Bucket & { size: () => number } {
         text: async () => object.body,
         customMetadata: object.customMetadata,
       };
+    },
+
+    // Existence without the body. The subscription check uses it because the
+    // objects it asks about are zero-byte by design — the key *is* the fact.
+    async head(key: string) {
+      const object = objects.get(key);
+      return object ? { key, customMetadata: object.customMetadata } : null;
     },
 
     async delete(keys: string | string[]) {

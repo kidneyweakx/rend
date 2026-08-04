@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CategoryPicker } from '../components/compose/CategoryPicker';
+import { CrossPostPicker } from '../components/compose/CrossPostPicker';
 import { HeatMeter } from '../components/compose/HeatMeter';
 import { WhateverCelebration } from '../components/compose/WhateverCelebration';
 import {
@@ -66,6 +67,9 @@ export default function ComposeScreen() {
   const [topics, setTopics] = useState<string[]>(
     () => readJson(cache, CACHE_KEYS.draftTopics, DraftTopicsSchema) ?? []
   );
+  // Never restored from the draft cache. A draft that comes back tomorrow
+  // should not still be armed to publish somewhere else.
+  const [crossPostTo, setCrossPostTo] = useState<string[]>([]);
   const [serverResult, setServerResult] = useState<SoftenResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<ApiErrorCode | null>(null);
@@ -144,9 +148,11 @@ export default function ComposeScreen() {
     setError(null);
 
     try {
-      await createPost({ text: draft, category, keepOriginal: true, topics });
+      await createPost({ text: draft, category, keepOriginal: true, topics, crossPostTo });
       writeString(cache, CACHE_KEYS.draft, null);
       setTopics([]);
+      // Deliberately reset: cross-posting is a decision per post, not a mode.
+      setCrossPostTo([]);
       invalidateFeed();
       router.back();
     } catch (caught) {
@@ -237,6 +243,8 @@ export default function ComposeScreen() {
             </ThemedText>
           ) : null}
         </View>
+
+        <CrossPostPicker selected={crossPostTo} onChange={setCrossPostTo} />
 
         {error ? (
           <ThemedText variant="bodySmall" tone="error">

@@ -55,7 +55,9 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   const mode = feedModeAt(now);
 
   const [window, blockedAuthors] = await Promise.all([
-    listTopicPosts(bucket, checked.topic, limit * 4, cursor),
+    listTopicPosts(bucket, checked.topic, limit * 4, cursor, {
+      includeRaw: c.var.violentMode,
+    }),
     blockedIdsFor(bucket, c.var.viewerId),
   ]);
 

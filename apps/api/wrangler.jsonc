@@ -89,13 +89,22 @@
       "name": "FEED_RATE_LIMITER",
       "namespace_id": "736306",
       "simple": { "limit": 60, "period": 60 }
+    },
+    // Probing and subscribing to a 聯邦來源. The tightest budget here, because
+    // these are the only routes where the caller chooses which third-party host
+    // this Worker sends a request to.
+    {
+      "name": "SOURCES_RATE_LIMITER",
+      "namespace_id": "736307",
+      "simple": { "limit": 8, "period": 60 }
     }
   ],
 
-  // Pulls a round of public fediverse posts every 15 minutes. Does nothing while
-  // FEDIVERSE_TAG_SOURCES is empty — the handler returns immediately. Note this
-  // does *not* depend on FEDIVERSE_DOMAIN: reading public posts needs no actor
-  // identity, so the feed can fill before this instance federates out.
+  // Pulls a round of public fediverse posts every 15 minutes: the operator's own
+  // FEDIVERSE_SOURCES every time, plus the most overdue of whatever people
+  // subscribed to. Does nothing when both are empty. Note this does *not* depend
+  // on FEDIVERSE_DOMAIN: reading public posts needs no actor identity, so the
+  // feed can fill before this instance federates out.
   "triggers": {
     "crons": ["*/15 * * * *"]
   },
@@ -114,10 +123,47 @@
 
     // Where the feed comes from before this instance has users. Each entry
     // declares which xrend category it maps to; nothing infers one from the
-    // content. See .dev.vars.example for a set covering all four categories.
+    // content. Empty ⇒ the cron still runs, serving whatever people subscribed
+    // to themselves.
     //
-    // Empty ⇒ the cron runs and does nothing.
-    "FEDIVERSE_TAG_SOURCES": "",
+    // These are real posts by real people, pulled in under the stricter rules in
+    // `fediverse/ingest.ts`: hot ones are refused rather than cooled and
+    // reposted, the original text is always kept, and every card links back to
+    // the canonical post on its home server.
+    //
+    // Two entry shapes. A `tag` entry reads a Mastodon hashtag timeline — one
+    // request, many authors, and only where the instance serves public
+    // timelines anonymously. An `actor` entry reads one account's ActivityPub
+    // outbox, which works on every fediverse server.
+    //
+    // The Taiwanese half was chosen by reading each source rather than by
+    // reputation, and the results are not guessable from the domain:
+    //
+    //   klog.tw, social.slat.org, taiwan.wtf  Mastodon with public timelines on.
+    //     The tags are food/cat/daily on purpose. #台灣 on these instances is
+    //     almost entirely party politics and budget fights — the exact feed
+    //     xrend exists to not be — and the cooler is not a laundering step for
+    //     a source we should not have subscribed to.
+    //   g0v.social  The largest Taiwanese instance, and its hashtag API answers
+    //     422 to every caller without an account there. Reachable only through
+    //     `actor` entries; any handle on it works.
+    //   matters.town  An ActivityPub gateway with no Mastodon API at all.
+    //     Federation shipped 2026-07-28 and almost nobody has switched it on
+    //     yet, so this is a trickle, not a feed. It also rate limits hard —
+    //     keep the actor list short.
+    //   mistyreverie.org  Misskey. No Mastodon tag API; `actor` works.
+    "FEDIVERSE_SOURCES": "[{\"host\":\"klog.tw\",\"tag\":\"貓\",\"category\":\"cat_calories\"},{\"host\":\"klog.tw\",\"tag\":\"美食\",\"category\":\"food_treaty\"},{\"host\":\"klog.tw\",\"tag\":\"甜點\",\"category\":\"food_treaty\"},{\"host\":\"klog.tw\",\"tag\":\"植物\",\"category\":\"soft_daily\"},{\"host\":\"klog.tw\",\"tag\":\"日常\",\"category\":\"soft_daily\"},{\"host\":\"social.slat.org\",\"tag\":\"貓\",\"category\":\"cat_calories\"},{\"host\":\"social.slat.org\",\"tag\":\"美食\",\"category\":\"food_treaty\"},{\"host\":\"social.slat.org\",\"tag\":\"料理\",\"category\":\"food_treaty\"},{\"host\":\"social.slat.org\",\"tag\":\"宵夜\",\"category\":\"food_treaty\"},{\"host\":\"taiwan.wtf\",\"tag\":\"日常\",\"category\":\"soft_daily\"},{\"actor\":\"@hi176@matters.town\",\"category\":\"soft_daily\"},{\"actor\":\"@mashbean@matters.town\",\"category\":\"soft_daily\"},{\"actor\":\"@slat@social.slat.org\",\"category\":\"useless_fact\"},{\"actor\":\"@toy_people@mistyreverie.org\",\"category\":\"useless_fact\"},{\"host\":\"mastodon.social\",\"tag\":\"caturday\",\"category\":\"cat_calories\"},{\"host\":\"mstdn.jp\",\"tag\":\"猫\",\"category\":\"cat_calories\"},{\"host\":\"mastodon.social\",\"tag\":\"uselessfacts\",\"category\":\"useless_fact\"},{\"host\":\"mastodon.social\",\"tag\":\"slowliving\",\"category\":\"soft_daily\"}]",
+
+    // OAuth redirect for 連結帳號 — linking a Mastodon account so a post can
+    // also be published there. Must match `redirectUri()` in the app's
+    // libs/auth/link-account.ts exactly.
+    //
+    // Empty ⇒ every /v1/links route 404s, same as federation and passkeys. An
+    // OAuth client registered against a redirect that cannot reach the app is
+    // not a degraded feature: the ceremony always dies at the callback, and
+    // each attempt leaves a registration for a broken app on somebody else's
+    // server.
+    "MASTODON_LINK_REDIRECT_URI": "xrend://oauth/mastodon",
 
     // Passkeys. Falls back to FEDIVERSE_DOMAIN when empty; with both empty the
     // passkey routes 404. Must match the app's Associated Domains entitlement

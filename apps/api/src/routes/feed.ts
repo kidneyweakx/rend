@@ -62,7 +62,9 @@ feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
   const mode = feedModeAt(now);
 
   const [window, blockedAuthors] = await Promise.all([
-    listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor),
+    listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor, {
+      includeRaw: c.var.violentMode,
+    }),
     blockedIdsFor(bucket, c.var.viewerId),
   ]);
 

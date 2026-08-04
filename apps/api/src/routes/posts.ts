@@ -5,7 +5,9 @@ import {
   checkTopics,
   extractTopics,
   hasFightSignal,
+  isHost,
   isNightSnackTime,
+  normalizeHost,
 } from '@repo/core';
 import type { AuthoredPostsResponse } from '@repo/core';
 import { Hono } from 'hono';
@@ -16,6 +18,8 @@ import { deleteActivity, noteActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http';
+import { postStatus } from '../links/mastodon';
+import { getLink } from '../storage/links';
 import { limitPostWrites, limitReactions } from '../middleware/rate-limit';
 import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
@@ -33,6 +37,40 @@ import { validate } from './validate';
 import { toWirePost } from '../wire';
 
 export const postRoutes = new Hono<AppBindings>();
+
+/**
+ * Publish the softened text to the author's linked accounts.
+ *
+ * Runs after the response, so a slow instance cannot make posting feel slow,
+ * and one host failing does not stop the others. Failures are logged rather
+ * than surfaced: the xrend post exists either way, and there is no honest way
+ * to report a cross-post outcome in a response that has already been sent —
+ * the linked-accounts screen is where a broken link becomes visible.
+ *
+ * A host the author has not linked is skipped in silence. It is not an error
+ * worth a log line; it is a stale client sending a host that was unlinked.
+ */
+async function crossPost(
+  env: AppBindings['Bindings'],
+  userId: string,
+  post: StoredPost,
+  hosts: readonly string[]
+): Promise<void> {
+  for (const raw of hosts) {
+    const host = normalizeHost(raw);
+    if (!isHost(host)) continue;
+
+    const link = await getLink(env.XREND_BUCKET, userId, host);
+    if (!link) continue;
+
+    // The xrend post id as the idempotency key: a retry of the same post is the
+    // same status over there, not a second copy.
+    const sent = await postStatus(host, link.accessToken, post.text, post.id);
+    if (!sent.ok) {
+      console.error(`cross-post to ${host} failed: ${sent.reason}`);
+    }
+  }
+}
 
 postRoutes.use('*', requireSession);
 
@@ -106,6 +144,14 @@ postRoutes.post('/', limitPostWrites, validate('json', CreatePostInputSchema), a
     c.executionCtx.waitUntil(
       deliverToFollowers(c.env.XREND_BUCKET, config, post.authorId, noteActivity(config, post))
     );
+  }
+
+  // Cross-post to linked accounts, also after responding and for the same
+  // reason. What goes out is `post.text` — the softened version, the same
+  // string that federates from here. Sending the draft instead would be
+  // overruling the choice the author made by publishing on xrend at all.
+  if (input.crossPostTo.length > 0) {
+    c.executionCtx.waitUntil(crossPost(c.env, c.var.userId, post, input.crossPostTo));
   }
 
   return c.json(toWirePost(post), 201);

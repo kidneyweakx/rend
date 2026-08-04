@@ -34,6 +34,8 @@ import { authorPrefix, postIdFromKey, userKey } from '../storage/keys';
 import { parseTopicLinkKey } from '../storage/topics';
 import { userIdFromReactionKey } from '../storage/keys';
 import { preferredUsername } from '../fediverse/config';
+import { forgetLinks } from '../storage/links';
+import { forgetSubscriptions } from '../storage/sources';
 
 /** 1000 keys per page, so this is 50k objects per prefix per call. */
 const MAX_PAGES = 50;
@@ -48,6 +50,10 @@ export interface DeletionSummary {
   topicLinks: number;
   credentials: number;
   followers: number;
+  /** 聯邦訂閱 dropped. A source left with no subscribers is deregistered too. */
+  subscriptions: number;
+  /** Third-party access tokens deleted. */
+  linkedAccounts: number;
 }
 
 interface Scan {
@@ -126,6 +132,16 @@ export async function deleteAccount(
 
   const followers = await scan(bucket, `fediverse/followers/${userId}/`, () => true);
 
+  // Not a bulk key delete: dropping the last subscriber to a source has to
+  // deregister it, or the cron keeps requesting somebody else's server every
+  // fifteen minutes on behalf of an account that no longer exists.
+  const subscriptions = await forgetSubscriptions(bucket, userId);
+
+  // Third-party access tokens. These are the only credentials xrend holds for
+  // somebody else's server, and an account that is gone must not leave one
+  // behind — there would be nobody left who could revoke it from this side.
+  const links = await forgetLinks(bucket, userId);
+
   // Blocks in both directions, and reports either filed by them or filed on
   // their posts. Leaving a block behind would keep silencing someone on behalf
   // of an account that no longer exists.
@@ -161,7 +177,9 @@ export async function deleteAccount(
     !authorLinks.truncated &&
     !reactions.truncated &&
     !topicLinks.truncated &&
-    !reports.truncated;
+    !reports.truncated &&
+    !subscriptions.truncated &&
+    !links.truncated;
 
   const summary: DeletionSummary = {
     complete,
@@ -172,6 +190,8 @@ export async function deleteAccount(
     topicLinks: topicLinks.keys.length,
     credentials: credentials.length,
     followers: followers.keys.length,
+    subscriptions: subscriptions.count,
+    linkedAccounts: links.count,
   };
 
   // Only now, and only if nothing was left behind. While `users/<id>.json`

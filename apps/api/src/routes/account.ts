@@ -1,14 +1,55 @@
+import type { ViolentModeResponse } from '@repo/core';
+import { ViolentModeInputSchema, ViolentModeResponseSchema } from '@repo/core';
 import { Hono } from 'hono';
+import * as v from 'valibot';
 import { deleteAccount } from '../account/delete';
 import type { AppBindings } from '../env';
 import { deleteActorActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
+import { notFound } from '../http';
 import { requireSession } from '../session';
+import { countRawPosts } from '../storage/posts';
+import { setViolentMode } from '../storage/users';
+import { validate } from './validate';
 
 export const accountRoutes = new Hono<AppBindings>();
 
 accountRoutes.use('*', requireSession);
+
+/**
+ * `PUT /v1/account/violent-mode` — 暴力模式.
+ *
+ * Turns off the door policy on *reading*: uncooled imports become visible to
+ * this account, and to nobody else. The next ingest round stops refusing hot
+ * posts and stores them as they were actually written.
+ *
+ * Three things it deliberately does not touch, because they are the product
+ * rather than a filter over it:
+ *
+ *   - the 422 on a hot draft. 「算了啦」 has no bypass, paid or otherwise.
+ *   - 宵夜模式. The rule is that the server decides, and it still does.
+ *   - the 防捲 lock. Selling somebody their own time back is not a feature.
+ *
+ * So this changes what you see, never what you may say and never what anybody
+ * else sees. It is also why the app goes red while it is on: the colour is the
+ * indicator that what is on screen did not go through the cooler.
+ */
+accountRoutes.put('/violent-mode', validate('json', ViolentModeInputSchema), async (c) => {
+  const { enabled } = c.req.valid('json');
+  const bucket = c.env.XREND_BUCKET;
+
+  const updated = await setViolentMode(bucket, c.var.userId, enabled);
+  if (!updated) throw notFound('This account no longer exists.');
+
+  const body: ViolentModeResponse = {
+    enabled,
+    // A real count or an honest null — never an estimate. `null` means the scan
+    // hit its bound, which is a different thing from "there are none yet".
+    rawPosts: enabled ? await countRawPosts(bucket) : null,
+  };
+  return c.json(v.parse(ViolentModeResponseSchema, body));
+});
 
 /**
  * `DELETE /v1/account`

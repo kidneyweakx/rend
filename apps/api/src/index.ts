@@ -6,14 +6,17 @@ import { runIngest } from './fediverse/bootstrap';
 import { ApiError, errorBody } from './http';
 import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
+import { directoryRoutes } from './routes/directory';
 import { fediverseRoutes } from './routes/fediverse';
 import { feedRoutes } from './routes/feed';
+import { linkRoutes } from './routes/links';
 import { moderationRoutes } from './routes/moderation';
 import { operatorRoutes } from './routes/operator';
 import { postRoutes } from './routes/posts';
 import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
 import { softenRoutes } from './routes/soften';
+import { sourceRoutes } from './routes/sources';
 import { wellKnownRoutes } from './routes/well-known';
 import { topicRoutes } from './routes/topics';
 
@@ -32,6 +35,12 @@ app.route('/v1/session', sessionRoutes);
 app.route('/v1/posts', postRoutes);
 app.route('/v1/feed', feedRoutes);
 app.route('/v1/topics', topicRoutes);
+// 聯邦訂閱: what someone chose to read, and the directory they chose it from.
+app.route('/v1/sources', sourceRoutes);
+app.route('/v1/directory', directoryRoutes);
+// 連結帳號: publishing to an account somewhere else. 404s entirely without
+// MASTODON_LINK_REDIRECT_URI — see routes/links.ts.
+app.route('/v1/links', linkRoutes);
 app.route('/v1/search', searchRoutes);
 app.route('/v1/moderation', moderationRoutes);
 // Operator review. Bearer-secret authenticated, not session authenticated, and
@@ -62,15 +71,18 @@ export default {
 
   /**
    * Cron. Pulls a round of public fediverse posts so a new instance has a feed
-   * before it has users. No-op unless `FEDIVERSE_TAG_SOURCES` is configured.
+   * before it has users, and keeps everyone's subscriptions filled after that.
+   * No-op while `FEDIVERSE_SOURCES` is empty and nobody has subscribed.
    */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       runIngest(env).then((summary) => {
         // Logged rather than swallowed: a run that imported nothing because every
-        // source 404'd should not look the same as a quiet one.
+        // source 404'd should not look the same as a quiet one, and a run that
+        // left subscriptions unserved has to say how many.
         console.log(
           `fediverse ingest: imported ${summary.imported} from ${summary.sources} source(s)` +
+            (summary.deferred ? `, deferred ${summary.deferred}` : '') +
             `, skipped ${JSON.stringify(summary.skipped)}` +
             (summary.failures.length ? `, failures: ${summary.failures.join('; ')}` : '')
         );

@@ -28,6 +28,7 @@ sessionRoutes.get('/', requireSession, async (c) => {
     handle: handleFor(userId),
     fediverseHandle: fediverseHandleFor(c.env, userId),
     authMethods: [...new Set(credentials.map((entry) => entry.method))],
+    violentMode: user.violentMode === true,
     createdAt: user.createdAt,
   });
 });

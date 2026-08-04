@@ -41,6 +41,8 @@ export interface TopicLinkMeta {
   heat: number;
   category: PostCategory;
   createdAt: number;
+  /** 暴力模式 content — see `StoredPost.raw`. Absent on links written before it existed. */
+  raw?: boolean;
 }
 
 function readLinkMeta(meta: Record<string, string> | undefined): TopicLinkMeta | null {
@@ -50,7 +52,7 @@ function readLinkMeta(meta: Record<string, string> | undefined): TopicLinkMeta |
   const category = meta.c;
   if (!isPostCategory(category)) return null;
   if (!Number.isFinite(heat) || !Number.isFinite(createdAt)) return null;
-  return { heat, category, createdAt };
+  return { heat, category, createdAt, raw: meta.r === '1' };
 }
 
 export async function linkTopics(
@@ -59,11 +61,15 @@ export async function linkTopics(
   topics: readonly string[],
   meta: TopicLinkMeta
 ): Promise<void> {
-  const customMetadata = {
+  const customMetadata: Record<string, string> = {
     h: meta.heat.toFixed(3),
     c: meta.category,
     t: String(meta.createdAt),
   };
+  // Carried onto the link too, so a topic page can drop uncooled posts from the
+  // same `list()` that ranks them — without this, 暴力模式 content would be
+  // hidden from the feed and reachable through any tag it happened to carry.
+  if (meta.raw) customMetadata.r = '1';
   await Promise.all(
     topics.map((topic) => bucket.put(topicLinkKey(topic, postId), '', { customMetadata }))
   );
@@ -89,7 +95,8 @@ export async function listTopicPosts(
   bucket: R2Bucket,
   topic: string,
   wanted: number,
-  cursor?: string
+  cursor?: string,
+  { includeRaw = false }: { includeRaw?: boolean } = {}
 ): Promise<TopicPostWindow> {
   const listed: R2Objects = await bucket.list({
     prefix: topicPrefix(topic),
@@ -105,6 +112,8 @@ export async function listTopicPosts(
     const parsed = parseTopicLinkKey(object.key);
     const meta = readLinkMeta(object.customMetadata);
     if (!parsed || !meta) continue;
+    // Default-deny, same as the feed's candidate scan.
+    if (meta.raw && !includeRaw) continue;
     postIds.push(parsed.postId);
     metas.set(parsed.postId, meta);
   }

@@ -13,6 +13,7 @@ type RateLimitBinding = keyof Pick<
   | 'SEARCH_RATE_LIMITER'
   | 'AUTH_RATE_LIMITER'
   | 'FEED_RATE_LIMITER'
+  | 'SOURCES_RATE_LIMITER'
 >;
 type KeyFor = (c: Context<AppBindings>) => string | null;
 
@@ -84,6 +85,16 @@ export const limitSearches = withViewerLimit('SEARCH_RATE_LIMITER');
  * ceiling. Guest reads removed that, so they need a real one.
  */
 export const limitFeedReads = withViewerLimit('FEED_RATE_LIMITER');
+
+/**
+ * Probing and subscribing to a 聯邦來源.
+ *
+ * The tightest limit here, and the only one that is not really about protecting
+ * xrend: these two routes are the only place a caller decides which third-party
+ * host xrend sends a request to. A loose budget would make this instance a
+ * convenient way to point traffic at somebody else's server.
+ */
+export const limitSourceProbes = withAuthenticatedLimit('SOURCES_RATE_LIMITER');
 
 /**
  * Authentication has no verified account id until a ceremony succeeds, so the

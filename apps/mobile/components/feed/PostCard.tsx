@@ -67,6 +67,18 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
           </View>
         ) : null}
 
+        {/* 暴力模式 content. Only reachable by an account that turned the mode
+            on, but it still says so on the card: the whole app being red says
+            "some of this is uncooled", and this says which. A raw post drawn
+            like a cooled one would be the lie rule 8 is about. */}
+        {post.raw ? (
+          <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+            <ThemedText variant="captionSmall" tone="error">
+              {t('violent.badge')}
+            </ThemedText>
+          </View>
+        ) : null}
+
         {post.softenedBy !== 'none' ? (
           <View style={[styles.chip, { backgroundColor: theme.accentSoft }]}>
             {/* Says which softener ran. Never claims AI for a regex. */}

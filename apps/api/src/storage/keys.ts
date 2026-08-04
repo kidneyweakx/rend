@@ -5,6 +5,7 @@
 //   reactions/<postId>/<userId>  zero-byte object, kind in customMetadata
 //   authors/<userId>/<postId>    zero-byte object, one per post written
 //   users/<userId>.json          the anonymous account
+//   srcposts/<sourceId>/<postId> zero-byte object, one per federated import
 //
 // A post id starts with an inverted, zero-padded timestamp, so
 // `list({ prefix: 'posts/' })` — which R2 returns in lexicographic order —
@@ -20,6 +21,7 @@ export const POSTS_PREFIX = 'posts/';
 export const REACTIONS_PREFIX = 'reactions/';
 export const AUTHORS_PREFIX = 'authors/';
 export const USERS_PREFIX = 'users/';
+export const SOURCE_POSTS_PREFIX = 'srcposts/';
 
 const POST_ID_RE = /^(\d{14})-([0-9a-f]{8})$/;
 
@@ -99,6 +101,22 @@ export function authorLinkKey(userId: string, postId: string): string {
  * slash, the post id provably cannot — so counting from the right is the segment
  * that is actually guaranteed.
  */
+/**
+ * `srcposts/<sourceId>/` — everything one 聯邦來源 pulled in, newest first.
+ *
+ * Lives here rather than next to the rest of the subscription storage because
+ * `putPost` writes it, and a post module importing a sources module that
+ * imports the readers that import the post module is a cycle. The key layout is
+ * the thing every layer is allowed to know.
+ */
+export function sourcePostPrefix(sourceId: string): string {
+  return `${SOURCE_POSTS_PREFIX}${sourceId}/`;
+}
+
+export function sourcePostKey(sourceId: string, postId: string): string {
+  return `${sourcePostPrefix(sourceId)}${postId}`;
+}
+
 export function parseAuthorLinkKey(key: string): { userId: string; postId: string } | null {
   if (!key.startsWith(AUTHORS_PREFIX)) return null;
   const rest = key.slice(AUTHORS_PREFIX.length);

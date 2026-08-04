@@ -21,6 +21,12 @@ export const PREF_KEYS = {
   showOriginals: 'reader.showOriginals',
   /** 水豚指數 — minutes of scrolling before the capybara turns up. */
   capybaraIndex: 'grind.capybaraIndex',
+  /**
+   * 暴力模式. The server is the authority — it decides what actually gets
+   * served — but the flag is mirrored here so the red theme is on the first
+   * frame rather than after a round trip.
+   */
+  violentMode: 'violent.enabled',
   onboarded: 'onboarding.done.v1',
 } as const;
 

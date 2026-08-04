@@ -1,167 +1,199 @@
-// Pulling public fediverse posts in, so a brand-new instance has something to
-// scroll on day one.
+// Pulling public fediverse posts in — the cron that keeps the feed fed.
 //
-// Sources are hashtag timelines declared by the operator in
-// `FEDIVERSE_TAG_SOURCES`, read through the Mastodon public API — the same
-// endpoint any fediverse client uses, no auth, public posts only. Each source
-// declares which xrend category it maps to; nothing here guesses.
+// Two sets of sources run every round:
+//
+//   operator  declared in `FEDIVERSE_SOURCES`. Few, curated, and always run.
+//             This is what a brand-new instance scrolls on before it has users.
+//   user      whatever people subscribed to. Many, unbounded, and run oldest-
+//             first on a fixed budget per round.
+//
+// The budget is the interesting part. Every source is a request to somebody
+// else's server made in xrend's name, and matters.town in particular starts
+// refusing after a few dozen in quick succession. So a round takes the N most
+// overdue sources rather than all of them, and reports how many it left — a
+// scheduler that quietly serves the same twelve subscriptions forever while the
+// thirteenth never runs looks identical in the logs to one that is keeping up.
 //
 // Everything goes through `ingestNote`, which refuses hot posts outright, cools
 // warm ones, and always keeps the author's original text and a link to the
 // canonical post. See the notes in ingest.ts — this is other people's writing.
-//
-// Runs from the cron trigger in wrangler.jsonc.
 
+import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
+import { formatSource, sourceId } from '@repo/core';
 import type { Env } from '../env';
 import { putPost } from '../storage/posts';
-import { findIngestedPost, markIngested } from '../storage/fediverse';
+import { findIngested, markIngested } from '../storage/fediverse';
+import { countSources, dueSources, recordSourceRun } from '../storage/sources';
+import { anyViolentMode } from '../storage/users';
 import { linkTopics } from '../storage/topics';
-import { tagSources, type TagSource } from './config';
-import { htmlToText } from './html';
-import { ingestNote, type IngestSkipReason, type RemoteNote } from './ingest';
+import { operatorSources } from './config';
+import { ingestNote } from './ingest';
+import { readSource } from './read';
 
-/** Per source, per run. Small on purpose — this is a trickle, not a scrape. */
-const POSTS_PER_SOURCE = 20;
-const FETCH_TIMEOUT_MS = 6000;
-
-interface MastodonAccount {
-  acct?: string;
-}
-
-interface MastodonStatus {
-  uri?: string;
-  url?: string;
-  content?: string;
-  created_at?: string;
-  sensitive?: boolean;
-  spoiler_text?: string;
-  visibility?: string;
-  reblog?: unknown;
-  account?: MastodonAccount;
-  tags?: { name?: string }[];
-}
+/**
+ * Subscribed sources polled per round, on top of the operator's own.
+ *
+ * The cron fires every 15 minutes, so twelve here is ~48 sources an hour. Sized
+ * against the slowest thing in the loop — a source is one or two HTTP round
+ * trips plus up to twenty R2 write pairs — rather than against a subrequest
+ * ceiling nobody is near.
+ */
+const USER_SOURCES_PER_RUN = 12;
 
 export interface IngestSummary {
   imported: number;
   skipped: Record<string, number>;
+  /** Sources actually polled this round. */
   sources: number;
+  /** Subscribed sources that existed but did not fit in the budget. */
+  deferred: number;
   failures: string[];
 }
 
-function emptySummary(sources: number): IngestSummary {
-  return { imported: 0, skipped: {}, sources, failures: [] };
+interface Job {
+  ref: SourceRef;
+  category: PostCategory;
+  /** Set for subscribed sources; operator sources are not in the registry. */
+  registryId: string | null;
+  /**
+   * Take hot posts too, uncooled and marked `raw`.
+   *
+   * True only while some account has 暴力模式 on. The archive does not
+   * accumulate uncooled content just in case — with nobody asking, the cooler's
+   * refusal is the whole behaviour, as it has always been.
+   */
+  allowRaw: boolean;
 }
 
-function note(status: MastodonStatus, host: string): RemoteNote | null {
-  const objectId = status.uri;
-  const url = status.url ?? status.uri;
-  const acct = status.account?.acct;
-  if (!objectId || !url || !acct) return null;
-
-  return {
-    objectId,
-    url,
-    // `acct` is bare for a local account and `user@host` for one the source
-    // instance itself federated in.
-    handle: acct.includes('@') ? `@${acct}` : `@${acct}@${host}`,
-    host: acct.includes('@') ? (acct.split('@')[1] ?? host) : host,
-    text: htmlToText(status.content ?? ''),
-    topics: (status.tags ?? []).flatMap((tag) => (tag.name ? [tag.name] : [])),
-    createdAt: status.created_at ? Date.parse(status.created_at) : Date.now(),
-  };
+function emptySummary(): IngestSummary {
+  return { imported: 0, skipped: {}, sources: 0, deferred: 0, failures: [] };
 }
 
-function eligible(status: MastodonStatus): IngestSkipReason | null {
-  if (status.reblog) return 'boost';
-  if (status.visibility && status.visibility !== 'public') return 'not_public';
-  // A content warning is a request. Importing the post without the warning would
-  // be ignoring it, and xrend has nowhere to put one.
-  if (status.sensitive || status.spoiler_text) return 'sensitive';
-  return null;
-}
-
-async function ingestSource(
-  env: Env,
-  source: TagSource,
-  summary: IngestSummary
-): Promise<void> {
-  const endpoint =
-    `https://${source.host}/api/v1/timelines/tag/${encodeURIComponent(source.tag)}` +
-    `?limit=${POSTS_PER_SOURCE}&local=false`;
-
-  const response = await fetch(endpoint, {
-    headers: { accept: 'application/json', 'user-agent': 'xrend/0.1 (+fediverse ingest)' },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    summary.failures.push(`${source.host}#${source.tag}: HTTP ${response.status}`);
-    return;
-  }
-
-  const statuses = (await response.json()) as MastodonStatus[];
-  if (!Array.isArray(statuses)) {
-    summary.failures.push(`${source.host}#${source.tag}: unexpected response shape`);
-    return;
-  }
-
+async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void> {
+  const bucket = env.XREND_BUCKET;
+  const label = formatSource(job.ref);
   const count = (reason: string) => {
     summary.skipped[reason] = (summary.skipped[reason] ?? 0) + 1;
   };
 
-  for (const status of statuses) {
-    const rejected = eligible(status);
-    if (rejected) {
-      count(rejected);
-      continue;
+  const read = await readSource(job.ref);
+  if (!read.ok) {
+    summary.failures.push(`${label}: ${read.problem}`);
+    if (job.registryId) {
+      await recordSourceRun(bucket, job.registryId, { imported: 0, problem: read.problem }, Date.now());
     }
+    return;
+  }
 
-    const remote = note(status, source.host);
-    if (!remote) {
-      count('empty');
-      continue;
-    }
+  // What the reader itself dropped — boosts, replies, content warnings — folded
+  // into the same tally as what ingest drops, so one log line accounts for
+  // every post that was looked at and did not arrive.
+  for (const [reason, times] of Object.entries(read.skipped)) {
+    summary.skipped[reason] = (summary.skipped[reason] ?? 0) + times;
+  }
 
-    if (await findIngestedPost(env.XREND_BUCKET, remote.objectId)) {
+  let imported = 0;
+  for (const note of read.notes) {
+    if (await findIngested(bucket, note.objectId, note.url)) {
       count('already_ingested');
       continue;
     }
 
-    const result = ingestNote(remote, source.category);
+    const result = ingestNote(note, job.category, { allowRaw: job.allowRaw });
     if (!result.ok) {
       count(result.reason);
       continue;
     }
 
-    await putPost(env.XREND_BUCKET, result.post);
-    await linkTopics(env.XREND_BUCKET, result.post.id, result.post.topics, {
-      heat: result.post.heat.score,
-      category: result.post.category,
-      createdAt: result.post.createdAt,
+    // `sourceId` on the post is what makes `putPost` write the srcposts link,
+    // so the subscription's own list cannot drift from the feed.
+    const post = { ...result.post, sourceId: job.registryId };
+    await putPost(bucket, post);
+    await linkTopics(bucket, post.id, post.topics, {
+      heat: post.heat.score,
+      category: post.category,
+      createdAt: post.createdAt,
+      raw: post.raw,
     });
-    await markIngested(env.XREND_BUCKET, remote.objectId, result.post.id);
-    summary.imported += 1;
+    if (post.raw) count('raw');
+    await markIngested(bucket, note.objectId, post.id, note.url);
+    imported += 1;
+  }
+
+  summary.imported += imported;
+  if (job.registryId) {
+    // `empty` rather than `null` when a round reached the source and found
+    // nothing new: the subscription screen can then say 「這次沒有新的」
+    // instead of implying a fetch that never happened.
+    const problem: SourceProblem | null = imported === 0 && read.sampled === 0 ? 'empty' : null;
+    await recordSourceRun(bucket, job.registryId, { imported, problem }, Date.now());
   }
 }
 
 /**
- * Pull one round from every configured source.
+ * Pull one round.
  *
  * A source that fails is recorded and the rest still run — one unreachable
- * instance must not stop the others.
+ * instance must not stop the others, and on a list that includes whatever
+ * strangers subscribed to, one of them being down is the normal case.
  */
 export async function runIngest(env: Env): Promise<IngestSummary> {
-  const sources = tagSources(env);
-  const summary = emptySummary(sources.length);
-  if (sources.length === 0) return summary;
+  const summary = emptySummary();
+  const bucket = env.XREND_BUCKET;
 
-  for (const source of sources) {
+  // One `list({ limit: 1 })`, once per round, rather than a scan of every
+  // account — see `anyViolentMode`.
+  const [due, registered, allowRaw] = await Promise.all([
+    dueSources(bucket, USER_SOURCES_PER_RUN),
+    countSources(bucket),
+    anyViolentMode(bucket),
+  ]);
+
+  const jobs: Job[] = operatorSources(env).map((source) => ({
+    ref: source.ref,
+    category: source.category,
+    registryId: null,
+    allowRaw,
+  }));
+  for (const source of due) {
+    jobs.push({
+      ref: source.ref,
+      category: source.category,
+      registryId: source.id,
+      allowRaw,
+    });
+  }
+
+  summary.sources = jobs.length;
+  summary.deferred = Math.max(0, registered - due.length);
+  if (jobs.length === 0) return summary;
+
+  for (const job of jobs) {
     try {
-      await ingestSource(env, source, summary);
+      await runJob(env, job, summary);
     } catch (error) {
-      summary.failures.push(`${source.host}#${source.tag}: ${String(error)}`);
+      summary.failures.push(`${formatSource(job.ref)}: ${String(error)}`);
     }
   }
 
+  return summary;
+}
+
+/**
+ * Poll one source right now, outside the cron.
+ *
+ * Used when somebody subscribes: waiting up to fifteen minutes to find out
+ * whether a source produces anything is a bad first impression, and the probe
+ * that ran a moment earlier already proved the server answers.
+ */
+export async function runSourceNow(
+  env: Env,
+  ref: SourceRef,
+  category: PostCategory
+): Promise<IngestSummary> {
+  const summary = emptySummary();
+  summary.sources = 1;
+  const allowRaw = await anyViolentMode(env.XREND_BUCKET);
+  await runJob(env, { ref, category, registryId: sourceId(ref), allowRaw }, summary);
   return summary;
 }

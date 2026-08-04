@@ -24,6 +24,9 @@ export function toWirePost(stored: StoredPost, reactions?: PostReactions): Post 
     viewerReaction: viewer,
     topics: stored.topics ?? [],
     remote: stored.remote ?? null,
+    // The card needs to know so it can say so. A post that skipped the cooler
+    // and renders like one that went through it is the lie rule 8 is about.
+    raw: stored.raw === true,
     hidden: stored.hiddenAt != null,
   };
 }

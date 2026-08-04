@@ -98,6 +98,7 @@ async function sessionFor(env: Env, userId: string): Promise<Session> {
     token: await issueToken(env.SESSION_SECRET, userId, user.tokenEpoch),
     fediverseHandle: fediverseHandleFor(env, userId),
     authMethods: await methodsFor(env.XREND_BUCKET, userId),
+    violentMode: user.violentMode === true,
   };
 }
 
