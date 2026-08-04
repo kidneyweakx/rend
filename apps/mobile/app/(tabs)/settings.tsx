@@ -13,7 +13,7 @@ import { Spacing, tabBarBottomPad } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { useSession } from '../../libs/auth/use-session';
 import { useI18n, useT } from '../../libs/i18n';
-import { useShowOriginals } from '../../libs/prefs';
+import { useCapybaraIndex, useShowOriginals } from '../../libs/prefs';
 
 export default function SettingsScreen() {
   const t = useT();
@@ -21,6 +21,7 @@ export default function SettingsScreen() {
   const { themeId } = useTheme();
   const { preference } = useI18n();
   const [showOriginals, setShowOriginals] = useShowOriginals();
+  const [capybaraIndex] = useCapybaraIndex();
 
   // Always present: this screen only exists behind the signed-in guard, and the
   // session is read synchronously from MMKV. No loading state to get wrong.
@@ -78,6 +79,16 @@ export default function SettingsScreen() {
           description={t('settings.showOriginals.help')}
           value={showOriginals}
           onValueChange={setShowOriginals}
+        />
+      </SettingsSection>
+
+      <SettingsSection title={t('settings.grind')}>
+        <SettingsRow
+          icon="water-outline"
+          label={t('settings.capybara')}
+          description={t('settings.capybara.subtitle')}
+          value={t('settings.capybara.interval', { minutes: capybaraIndex })}
+          onPress={() => router.push('/settings/capybara')}
         />
       </SettingsSection>
 

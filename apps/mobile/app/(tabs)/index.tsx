@@ -174,8 +174,8 @@ export default function FeedScreen() {
         </View>
       </Animated.ScrollView>
 
-      {grind.locked ? (
-        <CapybaraLock dismissible={grind.dismissible} onDismiss={grind.dismiss} />
+      {grind.unlockAt !== null ? (
+        <CapybaraLock unlockAt={grind.unlockAt} onDismiss={grind.dismiss} />
       ) : null}
     </View>
   );

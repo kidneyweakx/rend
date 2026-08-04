@@ -19,6 +19,8 @@ export const PREF_KEYS = {
   increaseContrast: 'theme.increaseContrast',
   language: 'i18n.language',
   showOriginals: 'reader.showOriginals',
+  /** 水豚指數 — minutes of scrolling before the capybara turns up. */
+  capybaraIndex: 'grind.capybaraIndex',
   onboarded: 'onboarding.done.v1',
 } as const;
 

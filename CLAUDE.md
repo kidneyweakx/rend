@@ -35,7 +35,9 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 1. **降溫器**（`packages/core/soften.ts`）— 貼文在 API 端被改寫後才存下來。Client 端跑同一個函式做即時預覽。
 2. **算了啦**（`app/compose.tsx` + `POST /v1/posts` 回 422 `too_hot`）— `heat.level === 'hot'` 的草稿**沒有發布按鈕**。不是確認對話框，不是警告，是那顆按鈕不存在。伺服器也擋，所以改過的 client 繞不過去。
 3. **宵夜模式**（`packages/core/night.ts`）— 23:00–04:00 台北時間只收 `food_treaty`。**伺服器說了算**，手機時鐘沒有投票權。
-4. **防捲機制**（`packages/core/grind.ts`）— 連續滑 15 分鐘出現水豚。累加器放在 ref，只有「鎖住了沒」是 React state。
+4. **防捲機制**（`packages/core/grind.ts`）— 連續滑到**水豚指數**設定的時間（1／5／15／30 分鐘，預設 15）就出現水豚，蓋住畫面**一分鐘**。累加器放在 ref，只有「什麼時候能按掉」是 React state；倒數是畫水豚那個畫面自己的 state，不在 hook 裡。
+
+   三件事不要拆掉：**指數沒有「關掉」**（30 分鐘已經是最鬆的，我們不自己蓋逃生門）；**水豚是 `Modal` 不是畫面內的 overlay**（浮動 tab bar 是 navigator 畫的，畫面內的 overlay 會讓「找找看」還在一根手指之外）；**App 進背景時計時要停**（`pauseGrind`／`resumeGrind`）—— 不停的話指數設 1 分鐘時，每次回到 App 水豚都已經在等你了，而那是一句關於你沒做過的事的謊。
 
 還有一條寫在 `src/rank/recommend.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看「軟度」和「新鮮度」，剩下的是分類與作者的輪替。
 

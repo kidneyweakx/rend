@@ -4,7 +4,8 @@
 // repaints the feed without a context provider in between (rule 10: no new
 // top-level Context for two-screen state).
 
-import { useMMKVBoolean } from 'react-native-mmkv';
+import { toCapybaraIndex, type CapybaraIndex } from '@repo/core';
+import { useMMKVBoolean, useMMKVNumber } from 'react-native-mmkv';
 import { prefs } from './storage';
 import { PREF_KEYS } from './storage/keys';
 
@@ -12,4 +13,16 @@ import { PREF_KEYS } from './storage/keys';
 export function useShowOriginals(): [boolean, (next: boolean) => void] {
   const [value, setValue] = useMMKVBoolean(PREF_KEYS.showOriginals, prefs);
   return [value ?? false, setValue];
+}
+
+/**
+ * Settings → 水豚指數: minutes of scrolling before the capybara covers the feed.
+ *
+ * `toCapybaraIndex` rather than a cast — MMKV hands back whatever number is on
+ * disk, and a build that shipped a different set of choices is a real thing to
+ * find there.
+ */
+export function useCapybaraIndex(): [CapybaraIndex, (next: CapybaraIndex) => void] {
+  const [value, setValue] = useMMKVNumber(PREF_KEYS.capybaraIndex, prefs);
+  return [toCapybaraIndex(value), setValue];
 }
