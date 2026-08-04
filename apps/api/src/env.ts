@@ -65,7 +65,7 @@ export interface Env {
 
   /**
    * Fully-qualified Apple app ids for the Associated Domains file, comma
-   * separated: `ABCDE12345.gg.solidarity.xrend`.
+   * separated: `ABCDE12345.app.xrend`.
    *
    * Deliberately separate from `APPLE_AUDIENCES`, which holds sign-in audiences
    * and may contain a Services ID — that is not an app id, and deriving one from

@@ -35,18 +35,18 @@ DEV_AUTH_SECRET=local-dev-only
 
 # Sign in with Apple. Comma-separated accepted `aud` values: the app bundle id,
 # plus a Services ID if there is a web client. Unset and the Apple route 404s.
-# APPLE_AUDIENCES=gg.solidarity.xrend
+# APPLE_AUDIENCES=app.xrend
 
 # Fully-qualified app ids for /.well-known/apple-app-site-association, which is
 # what lets iOS bind passkeys to this host. Separate from APPLE_AUDIENCES because
 # that one may hold a Services ID, which is not an app id. Find the team id in
 # the Apple Developer membership page.
-# APPLE_APP_IDS=ABCDE12345.gg.solidarity.xrend
+# APPLE_APP_IDS=ABCDE12345.app.xrend
 
 # The Android half, served at /.well-known/assetlinks.json. Fingerprints are the
 # SHA-256 of your signing certs, colon-separated hex, comma separated between
 # certs. Without these, passkeys silently never appear on Android.
-# ANDROID_PACKAGE_NAME=gg.solidarity.xrend
+# ANDROID_PACKAGE_NAME=app.xrend
 # ANDROID_CERT_FINGERPRINTS=AB:CD:EF:...
 
 # Optional — set BOTH to route softening through Gemini Flash. Leave them unset

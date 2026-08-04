@@ -10,12 +10,12 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "gg.solidarity.xrend",
+      "bundleIdentifier": "app.xrend",
       "usesAppleSignIn": true,
       "associatedDomains": ["webcredentials:xrend.app"]
     },
     "android": {
-      "package": "gg.solidarity.xrend",
+      "package": "app.xrend",
       "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
         "backgroundColor": "#F4EDE4",

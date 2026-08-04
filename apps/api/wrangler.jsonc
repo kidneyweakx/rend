@@ -93,7 +93,7 @@
 
     // Sign in with Apple: accepted `aud` values, comma separated. The app bundle
     // id, plus a Services ID if there is ever a web client. Empty ⇒ route 404s.
-    "APPLE_AUDIENCES": "gg.solidarity.xrend",
+    "APPLE_AUDIENCES": "app.xrend",
 
     // Fully-qualified app ids (`TEAMID.bundleid`) for
     // /.well-known/apple-app-site-association. This is what binds passkeys to
@@ -102,7 +102,12 @@
     //
     // Deliberately not derived from APPLE_AUDIENCES: that may hold a Services
     // ID, and an AASA naming the wrong id is worse than none — iOS caches it.
-    "APPLE_APP_IDS": "",
+    //
+    // 538MCM44UX is the Savori Inc. team. The App ID `app.xrend` has to exist in
+    // *that* team with Associated Domains and Sign in with Apple turned on, or
+    // iOS fetches this file, finds an app id it cannot match, and caches the
+    // disappointment.
+    "APPLE_APP_IDS": "538MCM44UX.app.xrend",
 
     // The Android half, served at /.well-known/assetlinks.json.
     //

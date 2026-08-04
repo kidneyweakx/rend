@@ -55,8 +55,8 @@ describe('appleConfig', () => {
   });
 
   test('accepts a bundle id and a services id together', () => {
-    expect(appleConfig(env({ APPLE_AUDIENCES: 'gg.solidarity.xrend, gg.solidarity.web' }))).toEqual(
-      { audiences: ['gg.solidarity.xrend', 'gg.solidarity.web'] }
+    expect(appleConfig(env({ APPLE_AUDIENCES: 'app.xrend, app.xrend.web' }))).toEqual(
+      { audiences: ['app.xrend', 'app.xrend.web'] }
     );
   });
 });
