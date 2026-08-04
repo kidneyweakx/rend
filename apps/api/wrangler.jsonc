@@ -17,6 +17,13 @@
   // anyway.
   "routes": [{ "pattern": "xrend.app", "custom_domain": true }],
 
+  // Kept on alongside the custom domain. Declaring `routes` turns workers.dev
+  // off by default, and the first deploy that did so took the API down with it
+  // when the custom domain failed to attach — one setting should not be able to
+  // leave the Worker with no reachable hostname at all. It is also the address
+  // `bun run ios` points at before a build is on the real domain.
+  "workers_dev": true,
+
   // apps/web, built to static HTML by SvelteKit. Same Worker, same deployment,
   // so xrend.app is a real website rather than a JSON 404 — App Review opens the
   // support and privacy URLs, and so does anyone who hears about this.
