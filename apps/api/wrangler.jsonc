@@ -9,6 +9,32 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
+  // The apex, not a subdomain. Two of the paths this Worker serves have their
+  // location fixed by somebody else's spec and both of them are on the apex:
+  // /.well-known/apple-app-site-association, because WEBAUTHN_RP_ID is
+  // xrend.app, and /.well-known/webfinger if federation is ever turned on.
+  // Putting the API on api.xrend.app would mean routing those two back here
+  // anyway.
+  "routes": [{ "pattern": "xrend.app", "custom_domain": true }],
+
+  // apps/web, built to static HTML by SvelteKit. Same Worker, same deployment,
+  // so xrend.app is a real website rather than a JSON 404 — App Review opens the
+  // support and privacy URLs, and so does anyone who hears about this.
+  //
+  // `run_worker_first` is the important part. A separate site owning the apex
+  // would have to ship its own copy of the AASA file, and then the Apple app id
+  // would have two sources of truth that can drift in silence — which is the
+  // exact failure `routes/well-known.ts` is written to prevent, since iOS caches
+  // a wrong one. Keeping /.well-known here means APPLE_APP_IDS stays the only
+  // place that value exists.
+  "assets": {
+    "directory": "../web/build",
+    "run_worker_first": ["/v1/*", "/.well-known/*", "/ap/*", "/health"],
+    // Unmatched paths get apps/web's 404 page. Anything under the prefixes above
+    // never reaches this — those are the Worker's, and it answers them in JSON.
+    "not_found_handling": "404-page"
+  },
+
   // Everything xrend stores lives in one bucket. Key layout: src/storage/keys.ts.
   "r2_buckets": [
     {

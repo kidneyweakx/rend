@@ -1,0 +1,202 @@
+/*
+ * The 奶茶 palette from the app's ThemeContext, light and dark.
+ *
+ * Hard-coded here on purpose: this is a separate deployment target with no
+ * useTheme(), and the four accent themes the app ships are a per-user setting
+ * that a static marketing page has no way to read. Keeping only `milk` means
+ * the site matches the app's default rather than inventing a fifth look.
+ *
+ * The radii are large for the same reason they are in the app: xrend is 軟,
+ * nothing should have a corner you could cut yourself on.
+ */
+
+:root {
+  --accent: #c89f7b;
+  --bg: #fbf6f0;
+  --bg-2: #ffffff;
+  --bg-3: #f2e9df;
+  --text: #3a2e26;
+  --text-2: #6e5f53;
+  --text-3: #9c8d80;
+  --border: rgba(58, 46, 38, 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17120e;
+    --bg-2: #211a15;
+    --bg-3: #2c231c;
+    --text: #f5ede4;
+    --text-2: #c3b4a6;
+    --text-3: #8c7f73;
+    --border: rgba(245, 237, 228, 0.1);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Noto Sans TC', 'Segoe UI', sans-serif;
+  font-size: 17px;
+  line-height: 1.85;
+  /* Chinese text at this size reads better with a touch of tracking. */
+  letter-spacing: 0.01em;
+}
+
+.wrap {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+
+header.site {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding-bottom: 1.5rem;
+}
+
+header.site a.brand {
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  letter-spacing: 0.02em;
+}
+
+nav.site {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+nav.site a {
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 0.95rem;
+}
+
+nav.site a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+h1 {
+  font-size: 2.1rem;
+  line-height: 1.35;
+  margin: 1.5rem 0 0.5rem;
+  letter-spacing: 0.01em;
+}
+
+h2 {
+  font-size: 1.3rem;
+  margin: 2.5rem 0 0.75rem;
+  line-height: 1.5;
+}
+
+h3 {
+  font-size: 1.05rem;
+  margin: 1.75rem 0 0.5rem;
+  color: var(--text);
+}
+
+p,
+li {
+  color: var(--text-2);
+}
+
+.lead {
+  font-size: 1.15rem;
+  color: var(--text);
+}
+
+ul,
+ol {
+  padding-left: 1.3rem;
+}
+
+li {
+  margin: 0.4rem 0;
+}
+
+a {
+  color: var(--text);
+  text-decoration-color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+strong {
+  color: var(--text);
+}
+
+code {
+  background: var(--bg-3);
+  padding: 0.1em 0.4em;
+  border-radius: 6px;
+  font-size: 0.9em;
+}
+
+.card {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 1.25rem 1.4rem;
+  margin: 1rem 0;
+}
+
+.card h3 {
+  margin-top: 0;
+}
+
+.card p:last-child {
+  margin-bottom: 0;
+}
+
+.grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+}
+
+.note {
+  border-left: 3px solid var(--accent);
+  padding-left: 1rem;
+  color: var(--text-2);
+  margin: 1.5rem 0;
+}
+
+.meta {
+  color: var(--text-3);
+  font-size: 0.9rem;
+}
+
+footer.site {
+  margin-top: 4rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+footer.site a {
+  color: var(--text-2);
+  font-size: 0.9rem;
+}
+
+footer.site .meta {
+  margin-left: auto;
+}

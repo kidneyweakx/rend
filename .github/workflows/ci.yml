@@ -23,9 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # No Node step: since the create-turbo scaffolding was dropped, the three
-      # remaining workspaces are core, api and mobile, and all six scripts are
-      # `tsc --noEmit` or `bun test`. Bun runs them itself.
+      # SvelteKit's own tooling (`svelte-kit sync`, `svelte-check`, `vite build`)
+      # targets Node, and apps/web runs all three. core, api and mobile need only
+      # bun.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - uses: oven-sh/setup-bun@v2
         with:
           # Matches `packageManager` in the root package.json.
@@ -39,3 +43,9 @@ jobs:
       - run: bun run check-types
 
       - run: bun run test
+
+      # The Worker serves apps/web as static assets, so a site that does not
+      # build is a deploy that does not happen. Catching that here rather than at
+      # `wrangler deploy` is the difference between a red check and a broken
+      # release.
+      - run: bun run --cwd apps/web build

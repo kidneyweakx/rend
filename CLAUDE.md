@@ -25,6 +25,7 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 | `apps/mobile/libs/storage/` | MMKV。`prefs`（帳號＋設定，不會被清）與 `cache`（feed 快照＋草稿，可以清） |
 | `apps/mobile/libs/i18n/` | 扁平 dotted-key JSON。`zh-Hant.json` 是 source of truth |
 | `apps/mobile/libs/api/` | 唯一會發 request 的地方 |
+| `apps/web/` | SvelteKit，`adapter-static`、全預先渲染、**零 client JS**。落地頁、隱私政策、支援、使用條款。由 `apps/api` 那個 Worker 當靜態資源提供，不是獨立部署 —— 見下面〈網站與 Worker 共用一個網域〉 |
 | `tsconfig.base.json` | 根目錄唯一一份 tsc 設定，core 和 api 用相對路徑 extends |
 
 ## The product rules, in code
@@ -336,6 +337,21 @@ App Review 5.1.1(v) 要求，但真正的理由更簡單：**貼文還在的「�
 - **聯邦的 `Delete` 要在刪金鑰之前送出。** 金鑰沒了就簽不出來，沒簽名的 activity 每個站台都會丟掉。
 - **`requireSession` 會確認帳號還在。** session token 是無狀態 HMAC，帳號刪了 token 還是驗得過 —— 沒有這道檢查，留著自己 token 的人可以在要求刪除之後繼續發文。（這件事以前由 `requireActiveAccount` 只在寫入路由上做，現在跟 epoch 檢查一起併進 `requireSession`，讀取也一樣擋。）
 - **`authors/<userId>/` 的索引要跟著刪。** 掃描截斷的話一樣不刪帳號紀錄。
+
+### 網站與 Worker 共用一個網域（`apps/web/`）
+
+`xrend.app` 是**同一個 Worker**：`apps/web` 建成靜態 HTML，掛在 `wrangler.jsonc` 的 `assets.directory`，API 路徑靠 `run_worker_first` 先走 Hono。
+
+```
+xrend.app/                      → apps/web 的預先渲染 HTML
+xrend.app/v1/*  /health         → Hono
+xrend.app/.well-known/*  /ap/*  → Hono
+```
+
+- **`/.well-known` 一定要留在 Worker 上。** 網站如果是獨立部署（Pages）佔著 apex，AASA 就得在 Svelte 專案裡放一份靜態複本 —— 那樣 Apple app id 就有**兩個真相來源**，而且會無聲地漂開。`well-known.ts` 整個檔案存在的理由就是防這件事：沒設定就 404，因為寫錯的 AASA 比沒有更糟，iOS 會快取。
+- **API 不放子網域**，因為 AASA 和 WebFinger 的路徑是別人的規格釘死在 apex 上的。放 `api.xrend.app` 還是得把那兩條導回來。
+- **`build/` 沒進 git**，所以 `bun run deploy`（在 `apps/api`）會先建 web 再 `wrangler deploy`。跳過那一步就是部署一個過期的網站，或是直接因為找不到目錄而失敗。
+- 網站是**零 client JS**（`csr = false`）。那四頁是隱私政策、EULA、支援和說明 —— App Review 會開它們，爬蟲也會，內容應該在 HTML 裡而不是在 hydration 之後。
 
 ### AASA / assetlinks（`apps/api/src/routes/well-known.ts`）
 

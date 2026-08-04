@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
-    "deploy": "wrangler deploy",
+    "//deploy": "apps/web is served by this Worker as static assets, and its build output is git-ignored — so deploying without building it first either ships a stale site or fails outright on the missing directory.",
+    "deploy": "bun run --cwd ../web build && wrangler deploy",
     "ingest": "bun run scripts/ingest.ts",
     "seed": "bun run scripts/seed.ts",
     "check-types": "tsc --noEmit",
