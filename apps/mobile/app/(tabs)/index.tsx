@@ -25,6 +25,7 @@ import { Spacing, tabBarBottomPad } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { fetchTopics } from '../../libs/api/xrend';
+import { useCanWrite } from '../../libs/auth/use-can-write';
 import { useFeed } from '../../libs/feed/use-feed';
 import { useGrindLock } from '../../libs/feed/use-grind-lock';
 import { useT } from '../../libs/i18n';
@@ -37,6 +38,7 @@ export default function FeedScreen() {
   const { theme } = useTheme();
   const { width } = useWindowDimensions();
   const [showOriginals] = useShowOriginals();
+  const { requireAccount } = useCanWrite();
   const { state, refresh, loadMore, applyPost, removePost } = useFeed();
   const grind = useGrindLock();
 
@@ -95,7 +97,12 @@ export default function FeedScreen() {
     ) : state.posts.length > 0 ? null : state.nextCursor !== null ? (
       <FeedLoading />
     ) : (
-      <FeedEmpty onCompose={() => router.push('/compose')} />
+      <FeedEmpty
+        onCompose={() => {
+          if (!requireAccount()) return;
+          router.push('/compose');
+        }}
+      />
     );
 
   const segments: Segment[] = [

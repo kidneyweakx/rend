@@ -5,17 +5,19 @@ import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { badRequest } from '../http';
 import { recommend } from '../rank/recommend';
-import { requireSession } from '../session';
+import { limitFeedReads } from '../middleware/rate-limit';
+import { optionalSession } from '../session';
 import { getPosts } from '../storage/posts';
 import { readReactionsFor } from '../storage/reactions';
-import { listBlockedIds } from '../storage/moderation';
+import { blockedIdsFor } from '../storage/moderation';
 import { listTopicPosts, readTopicDirectory } from '../storage/topics';
 import { toWirePost } from '../wire';
 import { validate } from './validate';
 
 export const topicRoutes = new Hono<AppBindings>();
 
-topicRoutes.use('*', requireSession);
+topicRoutes.use('*', optionalSession);
+topicRoutes.use('*', limitFeedReads);
 
 const TopicFeedQuerySchema = v.object({
   cursor: v.optional(v.string()),
@@ -54,7 +56,7 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
 
   const [window, blockedAuthors] = await Promise.all([
     listTopicPosts(bucket, checked.topic, limit * 4, cursor),
-    listBlockedIds(bucket, c.var.userId),
+    blockedIdsFor(bucket, c.var.viewerId),
   ]);
 
   const candidates = window.postIds.flatMap((id) => {
@@ -80,7 +82,7 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   const reactions = await readReactionsFor(
     bucket,
     posts.map((post) => post.id),
-    c.var.userId
+    c.var.viewerId
   );
 
   const body: FeedResponse = {

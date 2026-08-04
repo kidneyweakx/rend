@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { useGuest } from '../libs/auth/use-guest';
 import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
 
@@ -30,6 +31,10 @@ function RootNavigator() {
   // Read synchronously from MMKV, so the very first frame is already either the
   // app or the sign-in screen — never a flash of one before the other.
   const session = useSession();
+  // 「先看看」. Both guards below are true at once for a guest, on purpose: the
+  // tabs are reachable, and so is the sign-in screen, so a write attempt can
+  // push it on top rather than replacing the app underneath.
+  const guest = useGuest();
 
   return (
     <>
@@ -41,8 +46,14 @@ function RootNavigator() {
           headerShadowVisible: false,
           contentStyle: { backgroundColor: theme.background.primary },
         }}>
-        <Stack.Protected guard={session !== null}>
+        <Stack.Protected guard={session !== null || guest}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        </Stack.Protected>
+
+        {/* Composing needs an account, so the route does not exist without one.
+            The FAB already checks, but a gate that only lives on the button is
+            one deep link away from not being a gate. */}
+        <Stack.Protected guard={session !== null}>
           <Stack.Screen
             name="compose"
             options={{

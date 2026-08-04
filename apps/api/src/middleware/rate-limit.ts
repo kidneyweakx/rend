@@ -12,6 +12,7 @@ type RateLimitBinding = keyof Pick<
   | 'REPORTS_RATE_LIMITER'
   | 'SEARCH_RATE_LIMITER'
   | 'AUTH_RATE_LIMITER'
+  | 'FEED_RATE_LIMITER'
 >;
 type KeyFor = (c: Context<AppBindings>) => string | null;
 
@@ -48,10 +49,41 @@ function withAuthenticatedLimit(bindingName: RateLimitBinding) {
   return withRateLimit(bindingName, (c) => c.var.userId);
 }
 
+/**
+ * For routes `optionalSession` lets guests reach: the account when there is
+ * one, the connecting IP when there is not.
+ *
+ * `withAuthenticatedLimit` cannot be used on these. It reads `c.var.userId`,
+ * which a guest request never sets — and because the variable is declared
+ * non-optional for the benefit of the authenticated routes, that reads as
+ * `undefined` at runtime with nothing in the type system to catch it. The
+ * `key === null` guard would not fire either, so every guest would end up
+ * sharing one malformed bucket.
+ *
+ * The two kinds of identity are namespaced apart. A user id and an IP are not
+ * going to collide today, but a shared keyspace where they could is not worth
+ * the two characters it saves.
+ */
+function withViewerLimit(bindingName: RateLimitBinding) {
+  return withRateLimit(bindingName, (c) => {
+    const viewer = c.var.viewerId;
+    if (viewer) return `u:${viewer}`;
+    const ip = c.req.header('CF-Connecting-IP');
+    return ip ? `ip:${ip}` : null;
+  });
+}
+
 export const limitPostWrites = withAuthenticatedLimit('POSTS_RATE_LIMITER');
 export const limitReactions = withAuthenticatedLimit('REACTIONS_RATE_LIMITER');
 export const limitReports = withAuthenticatedLimit('REPORTS_RATE_LIMITER');
-export const limitSearches = withAuthenticatedLimit('SEARCH_RATE_LIMITER');
+export const limitSearches = withViewerLimit('SEARCH_RATE_LIMITER');
+
+/**
+ * Feed and topics. These had no limiter while they were behind
+ * `requireSession`, where the cost of getting an account at all was the
+ * ceiling. Guest reads removed that, so they need a real one.
+ */
+export const limitFeedReads = withViewerLimit('FEED_RATE_LIMITER');
 
 /**
  * Authentication has no verified account id until a ceremony succeeds, so the

@@ -47,6 +47,15 @@
       "name": "AUTH_RATE_LIMITER",
       "namespace_id": "736305",
       "simple": { "limit": 12, "period": 60 }
+    },
+    // Feed and topics are readable without an account, so this is the only
+    // ceiling on them. Set well above what scrolling costs — a page plus a few
+    // `loadMore`s is a handful of requests — and well below what scraping the
+    // bucket would need.
+    {
+      "name": "FEED_RATE_LIMITER",
+      "namespace_id": "736306",
+      "simple": { "limit": 60, "period": 60 }
     }
   ],
 

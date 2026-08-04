@@ -19,6 +19,23 @@ export function readSessionSync(): Session | null {
 
 export function saveSession(session: Session): void {
   writeJson(prefs, PREF_KEYS.session, session);
+  // Signing in ends guest mode. Leaving the flag set would mean a signed-in
+  // account still counted as a guest everywhere the two are checked together.
+  prefs.remove(PREF_KEYS.guest);
+}
+
+export function readGuestSync(): boolean {
+  return prefs.getBoolean(PREF_KEYS.guest) === true;
+}
+
+/** 「先看看」 on the sign-in screen. Creates nothing and asks the server nothing. */
+export function enterGuestMode(): void {
+  prefs.set(PREF_KEYS.guest, true);
+}
+
+/** Back to the sign-in screen — from 「登入」 in settings, or on sign-out. */
+export function leaveGuestMode(): void {
+  prefs.remove(PREF_KEYS.guest);
 }
 
 /**
@@ -40,4 +57,16 @@ export function requireToken(): string {
   const session = readSessionSync();
   if (!session) throw new ApiError('unauthorized', 'Not signed in.');
   return session.token;
+}
+
+/**
+ * The bearer token if there is one, or null.
+ *
+ * For reads only. Sending no header is what the server reads as a guest, so
+ * this must return null rather than throw — but the flip side is that any
+ * *write* using this would silently attempt itself as a guest and come back
+ * 401. Writes use `requireToken()`.
+ */
+export function optionalToken(): string | null {
+  return readSessionSync()?.token ?? null;
 }

@@ -181,7 +181,9 @@ describe('rate limiting middleware', () => {
     expect(posts.keys).toEqual(['u_covered']);
     expect(reactions.keys).toEqual(['u_covered']);
     expect(reports.keys).toEqual(['u_covered']);
-    expect(searches.keys).toEqual(['u_covered', 'u_covered']);
+    // Search is reachable by guests, so its limiter keys on the viewer rather
+    // than on `userId`, and namespaces account ids apart from IPs.
+    expect(searches.keys).toEqual(['u:u_covered', 'u:u_covered']);
   });
 
   test('every unauthenticated auth ceremony family is IP-limited', async () => {

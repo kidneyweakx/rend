@@ -11,6 +11,8 @@ export interface Env {
   REPORTS_RATE_LIMITER?: RateLimit;
   SEARCH_RATE_LIMITER?: RateLimit;
   AUTH_RATE_LIMITER?: RateLimit;
+  /** Guest-readable routes. See `withViewerLimit` for why this one exists. */
+  FEED_RATE_LIMITER?: RateLimit;
 
   /** HMAC key for anonymous session tokens. `wrangler secret put SESSION_SECRET`. */
   SESSION_SECRET: string;
@@ -114,5 +116,15 @@ export interface AppBindings {
   Variables: {
     /** Set by `requireSession`. Every authenticated route can rely on it. */
     userId: string;
+    /**
+     * Who is reading, or `null` for a guest. Set by `optionalSession`, which
+     * the read routes use so browsing works without an account.
+     *
+     * Deliberately a second variable rather than widening `userId` to
+     * `string | null`: the write routes are entitled to a non-null id, and
+     * making them all re-check something `requireSession` already guaranteed
+     * would be noise that eventually gets `!`-ed away.
+     */
+    viewerId: string | null;
   };
 }

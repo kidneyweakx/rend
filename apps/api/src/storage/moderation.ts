@@ -141,6 +141,20 @@ export async function unblockUser(
  * enough to call on every feed request, which is what lets blocking apply to
  * ranking rather than being a cosmetic filter in the app.
  */
+/**
+ * The viewer's block list, or an empty one for a guest.
+ *
+ * A guest has nobody blocked — not "we could not find out". Reaching R2 with a
+ * null prefix to discover that would be one wasted `list()` per read request.
+ */
+export async function blockedIdsFor(
+  bucket: R2Bucket,
+  viewerId: string | null
+): Promise<Set<string>> {
+  if (!viewerId) return new Set();
+  return listBlockedIds(bucket, viewerId);
+}
+
 export async function listBlockedIds(bucket: R2Bucket, blockerId: string): Promise<Set<string>> {
   const blocked = new Set<string>();
   const prefix = `${BLOCKS_PREFIX}${blockerId}/`;

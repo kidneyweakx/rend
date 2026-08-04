@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Motion, Radius, Spacing, Typography } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { reactToPost } from '../../libs/api/xrend';
+import { useCanWrite } from '../../libs/auth/use-can-write';
 import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedText } from '../themed';
@@ -23,6 +24,7 @@ interface ReactionBarProps {
 function ReactionBarComponent({ post, onChanged }: ReactionBarProps) {
   const t = useT();
   const { theme } = useTheme();
+  const { requireAccount } = useCanWrite();
 
   // Only the caller's own selection is optimistic. Their tap is a fact we
   // already know; the *counts* are not, and a number invented before the write
@@ -37,6 +39,9 @@ function ReactionBarComponent({ post, onChanged }: ReactionBarProps) {
 
   const react = async (kind: ReactionKind) => {
     if (inFlight.current) return;
+    // Before the optimistic selection, not after: a guest must not see the pill
+    // light up for a reaction that was never going to be written.
+    if (!requireAccount()) return;
 
     const next = selected === kind ? null : kind;
     hapticsBridge.selection();

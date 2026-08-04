@@ -23,7 +23,7 @@ import {
   type TopicDirectoryResponse,
 } from '@repo/core';
 import { apiRequest } from './client';
-import { requireToken as token } from './session';
+import { optionalToken as guestToken, requireToken as token } from './session';
 
 export interface FetchFeedOptions {
   cursor?: string | null;
@@ -44,7 +44,7 @@ export async function fetchFeed({
   if (exclude?.length) query.set('exclude', exclude.slice(0, 50).join(','));
 
   return apiRequest(`/v1/feed?${query.toString()}`, {
-    token: token(),
+    token: guestToken(),
     schema: FeedResponseSchema,
     signal,
   });
@@ -141,7 +141,7 @@ export async function fetchBlocks(signal?: AbortSignal): Promise<BlockList> {
 /** The softest-topics directory. Never a trending list — see the API's rank notes. */
 export async function fetchTopics(signal?: AbortSignal): Promise<TopicDirectoryResponse> {
   return apiRequest('/v1/topics', {
-    token: token(),
+    token: guestToken(),
     schema: TopicDirectoryResponseSchema,
     signal,
   });
@@ -155,7 +155,7 @@ export async function fetchTopicFeed(
   if (cursor) query.set('cursor', cursor);
 
   return apiRequest(`/v1/topics/${encodeURIComponent(topic)}?${query.toString()}`, {
-    token: token(),
+    token: guestToken(),
     schema: FeedResponseSchema,
     signal,
   });
@@ -171,7 +171,7 @@ export async function search(
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query });
   return apiRequest(`/v1/search?${params.toString()}`, {
-    token: token(),
+    token: guestToken(),
     schema: SearchResponseSchema,
     signal,
   });

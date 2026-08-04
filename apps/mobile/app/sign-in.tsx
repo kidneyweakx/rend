@@ -1,9 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as AppleAuthentication from 'expo-apple-authentication';
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ThemedButton, ThemedText, readableTextOn } from '../components/themed';
+import {
+  ThemedButton,
+  ThemedIconButton,
+  ThemedText,
+  readableTextOn,
+} from '../components/themed';
 import { IconSize, Radius, Spacing, bottomPad } from '../constants/DesignSystem';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -17,6 +23,8 @@ import {
   signInWithPasskey,
   type AuthFailure,
 } from '../libs/auth';
+import { useGuest } from '../libs/auth/use-guest';
+import { enterGuestMode } from '../libs/api/session';
 import { useT, type TranslationKey } from '../libs/i18n';
 
 /**
@@ -28,8 +36,13 @@ import { useT, type TranslationKey } from '../libs/i18n';
  */
 export default function SignInScreen() {
   const t = useT();
+  const router = useRouter();
   const { theme, isDark } = useTheme();
   const insets = useSafeAreaInsets();
+  const guest = useGuest();
+  // Is this screen sitting on top of something? True when a guest pushed it
+  // from a write action, false on a cold start where it is the whole app.
+  const dismissible = router.canGoBack();
 
   const [busy, setBusy] = useState<'passkey' | 'passkey-new' | 'apple' | 'dev' | null>(null);
   const [failure, setFailure] = useState<AuthFailure | null>(null);
@@ -46,6 +59,26 @@ export default function SignInScreen() {
       alive = false;
     };
   }, []);
+
+  /**
+   * Walk into the app once guest mode is on.
+   *
+   * `Stack.Protected` redirects when a guard goes *false* — it drops the screen
+   * you are standing on. Turning one true only makes routes reachable, and this
+   * screen's own guard (`session === null`) is still true, so nothing moves on
+   * its own. Without this, 「先看看」 sets the flag, hides itself, and leaves
+   * you on an unchanged sign-in screen.
+   *
+   * It has to be an effect rather than part of the press handler: the tabs do
+   * not exist as a route until the root layout has re-rendered against the new
+   * flag, and `replace` cannot navigate to something that is not there yet.
+   *
+   * `dismissible` keeps this to the cold-start case. A guest who tapped a write
+   * action pushed this screen on top of the feed, and belongs back there.
+   */
+  useEffect(() => {
+    if (guest && !dismissible) router.replace('/');
+  }, [guest, dismissible, router]);
 
   const run = async (
     kind: 'passkey' | 'passkey-new' | 'apple' | 'dev',
@@ -77,6 +110,19 @@ export default function SignInScreen() {
           paddingBottom: bottomPad(insets),
         },
       ]}>
+      {/* Nothing to dismiss to on a cold start — this screen is the app. It
+          only becomes dismissible once a guest is reading something behind it. */}
+      {dismissible ? (
+        <View style={styles.dismiss}>
+          <ThemedIconButton
+            accessibilityLabel={t('common.close')}
+            variant="filled"
+            onPress={() => router.back()}
+            icon={(color, size) => <Ionicons name="close" size={size} color={color} />}
+          />
+        </View>
+      ) : null}
+
       <View style={styles.hero}>
         <Text style={styles.emoji}>🫠</Text>
         <ThemedText variant="displayLarge" style={styles.centered}>
@@ -143,6 +189,18 @@ export default function SignInScreen() {
           </ThemedText>
         ) : null}
 
+        {/* 「先看看」. Only offered on the way in — once someone is browsing as a
+            guest this screen is reached by tapping a write action, and the way
+            out of it is back to what they were reading, not deeper into it. */}
+        {dismissible ? null : (
+          <ThemedButton
+            label={t('auth.browseFirst')}
+            onPress={enterGuestMode}
+            variant="ghost"
+            disabled={busy !== null}
+          />
+        )}
+
         <ThemedText variant="captionSmall" tone="tertiary" style={styles.centered}>
           {t('auth.privacy')}
         </ThemedText>
@@ -200,6 +258,9 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'space-between',
     paddingHorizontal: Spacing.screenPadding,
+  },
+  dismiss: {
+    alignItems: 'flex-start',
   },
   hero: {
     flex: 1,

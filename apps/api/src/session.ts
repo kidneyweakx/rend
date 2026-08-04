@@ -19,6 +19,7 @@
 // feed, a post list and a block list behind it. Revocation that only stops
 // writes would be a promise the settings screen could not honestly make.
 
+import type { Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { AppBindings } from './env';
 import { unauthorized } from './http';
@@ -120,10 +121,7 @@ function bearerFrom(header: string | undefined): string | null {
  * the account record, which is why this reads it — see the note at the top of
  * the file for why that cost is on reads too.
  */
-export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
-  const token = bearerFrom(c.req.header('authorization'));
-  if (!token) throw unauthorized();
-
+async function authenticate(c: Context<AppBindings>, token: string): Promise<string> {
   const secret = c.env.SESSION_SECRET;
   if (!secret) {
     throw new Error('SESSION_SECRET is not configured — run `wrangler secret put SESSION_SECRET`.');
@@ -141,6 +139,43 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
     throw unauthorized('This session was signed out.');
   }
 
-  c.set('userId', claims.userId);
+  return claims.userId;
+}
+
+export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
+  const token = bearerFrom(c.req.header('authorization'));
+  if (!token) throw unauthorized();
+
+  const userId = await authenticate(c, token);
+  c.set('userId', userId);
+  c.set('viewerId', userId);
+  await next();
+});
+
+/**
+ * Reading without an account — the guest mode the app's 「先看看」 button enters.
+ *
+ * The distinction that matters is between *no claim* and a *failed claim*:
+ *
+ * - No `Authorization` header at all is a guest. `viewerId` is null, which
+ *   costs the request its block list and its own reaction state, and nothing
+ *   else. The counts on a post are public either way.
+ * - A header that is present but does not verify is still a 401, exactly as it
+ *   is on the write routes. Quietly demoting a revoked or deleted account's
+ *   token to guest would be the worst outcome available: the device keeps
+ *   browsing, the app goes on believing it is signed in, and 「登出其他裝置」
+ *   silently stops meaning anything on the screens people actually look at.
+ */
+export const optionalSession = createMiddleware<AppBindings>(async (c, next) => {
+  const token = bearerFrom(c.req.header('authorization'));
+  if (!token) {
+    c.set('viewerId', null);
+    await next();
+    return;
+  }
+
+  const userId = await authenticate(c, token);
+  c.set('userId', userId);
+  c.set('viewerId', userId);
   await next();
 });

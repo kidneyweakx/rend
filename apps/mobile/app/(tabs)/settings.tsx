@@ -8,7 +8,7 @@ import {
   SettingsSection,
   SettingsSwitchRow,
 } from '../../components/settings/SettingsList';
-import { ThemedText } from '../../components/themed';
+import { ThemedButton, ThemedSurface, ThemedText } from '../../components/themed';
 import { Spacing, tabBarBottomPad } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { useSession } from '../../libs/auth/use-session';
@@ -35,7 +35,24 @@ export default function SettingsScreen() {
         { paddingBottom: tabBarBottomPad(insets) + Spacing.xl },
       ]}
       showsVerticalScrollIndicator={false}>
-      <SettingsProfileCard handle={account?.handle ?? ''} subtitle={t('settings.handle.help')} />
+      {/* A guest has no handle, so there is no identity card to draw. An
+          invitation is the honest thing in its place — and the only screen
+          where explaining guest mode is worth the space. */}
+      {account ? (
+        <SettingsProfileCard handle={account.handle} subtitle={t('settings.handle.help')} />
+      ) : (
+        <ThemedSurface variant="card" padded style={styles.guest}>
+          <ThemedText variant="titleMedium">{t('auth.guest.settings')}</ThemedText>
+          <ThemedText variant="bodySmall" tone="secondary">
+            {t('auth.needAccount.body')}
+          </ThemedText>
+          <ThemedButton
+            label={t('auth.guest.signIn')}
+            onPress={() => router.push('/sign-in')}
+            fullWidth
+          />
+        </ThemedSurface>
+      )}
 
       <SettingsSection title={t('settings.appearance')}>
         <SettingsRow
@@ -70,6 +87,7 @@ export default function SettingsScreen() {
           label={t('myPosts.title')}
           description={t('myPosts.subtitle')}
           onPress={() => router.push('/settings/my-posts')}
+          hidden={!account}
         />
         <SettingsRow
           icon="key-outline"
@@ -81,6 +99,7 @@ export default function SettingsScreen() {
           }
           value={String(account?.authMethods.length ?? 0)}
           onPress={() => router.push('/settings/security')}
+          hidden={!account}
         />
         {/* Only rendered when the instance actually federates — the server
             returns null otherwise, and inventing an address nobody can reach
@@ -101,6 +120,7 @@ export default function SettingsScreen() {
           icon="person-remove-outline"
           label={t('blocks.title')}
           onPress={() => router.push('/settings/blocks')}
+          hidden={!account}
         />
       </SettingsSection>
 
@@ -147,5 +167,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.xxs,
     paddingTop: Spacing.xs,
+  },
+  guest: {
+    gap: Spacing.sm,
   },
 });

@@ -4,17 +4,17 @@ import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { limitSearches } from '../middleware/rate-limit';
-import { requireSession } from '../session';
+import { optionalSession } from '../session';
 import { getPosts, listCandidates } from '../storage/posts';
 import { readReactionsFor } from '../storage/reactions';
-import { listBlockedIds } from '../storage/moderation';
+import { blockedIdsFor } from '../storage/moderation';
 import { readTopicDirectory } from '../storage/topics';
 import { toWirePost } from '../wire';
 import { validate } from './validate';
 
 export const searchRoutes = new Hono<AppBindings>();
 
-searchRoutes.use('*', requireSession);
+searchRoutes.use('*', optionalSession);
 // The expensive operation lives at the route root. Keeping this method-agnostic
 // protects today's GET contract and any POST handler mounted at the same path.
 searchRoutes.use('/', limitSearches);
@@ -54,7 +54,7 @@ searchRoutes.get('/', validate('query', SearchQuerySchema), async (c) => {
   const [{ summaries }, window, blockedAuthors] = await Promise.all([
     readTopicDirectory(bucket),
     listCandidates(bucket, SEARCH_SCAN_LIMIT),
-    listBlockedIds(bucket, c.var.userId),
+    blockedIdsFor(bucket, c.var.viewerId),
   ]);
 
   const topics = summaries.filter((summary) => topicMatches(summary.name, q)).slice(0, limit);
@@ -82,7 +82,7 @@ searchRoutes.get('/', validate('query', SearchQuerySchema), async (c) => {
   const reactions = await readReactionsFor(
     bucket,
     matched.map((post) => post.id),
-    c.var.userId
+    c.var.viewerId
   );
 
   const body: SearchResponse = {

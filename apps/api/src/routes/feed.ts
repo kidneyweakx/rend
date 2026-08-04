@@ -4,16 +4,18 @@ import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { recommend } from '../rank/recommend';
-import { requireSession } from '../session';
+import { limitFeedReads } from '../middleware/rate-limit';
+import { optionalSession } from '../session';
 import { getPosts, listCandidates } from '../storage/posts';
 import { readReactionsFor } from '../storage/reactions';
-import { listBlockedIds } from '../storage/moderation';
+import { blockedIdsFor } from '../storage/moderation';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
 export const feedRoutes = new Hono<AppBindings>();
 
-feedRoutes.use('*', requireSession);
+feedRoutes.use('*', optionalSession);
+feedRoutes.use('*', limitFeedReads);
 
 /** The ranker needs more candidates than it returns — especially at 03:00. */
 const CANDIDATES_PER_PAGE = 6;
@@ -61,7 +63,7 @@ feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
 
   const [window, blockedAuthors] = await Promise.all([
     listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor),
-    listBlockedIds(bucket, c.var.userId),
+    blockedIdsFor(bucket, c.var.viewerId),
   ]);
 
   const ranked = recommend(window.candidates, {
@@ -79,7 +81,7 @@ feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
   const reactions = await readReactionsFor(
     bucket,
     posts.map((post) => post.id),
-    c.var.userId
+    c.var.viewerId
   );
 
   const body: FeedResponse = {

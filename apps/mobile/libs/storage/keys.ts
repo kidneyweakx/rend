@@ -4,6 +4,13 @@
 /** Instance `xrend.prefs` — the account and the user's choices. Never auto-cleared. */
 export const PREF_KEYS = {
   session: 'session.v1',
+  /**
+   * 「先看看」 — browsing without an account. Separate from `session` because it
+   * is the absence of one: storing it as a fake session would put a value in
+   * front of every `readSessionSync()` caller that has to be checked for not
+   * being real, which is how a guest ends up posting.
+   */
+  guest: 'session.guest.v1',
   themeId: 'theme.id',
   themeMode: 'theme.mode',
   customAccent: 'theme.customAccent',

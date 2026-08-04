@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemedIconButton } from '../../components/themed';
 import { FloatingTabBar, Radius, Shadow, Size } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
+import { useCanWrite } from '../../libs/auth/use-can-write';
 import { useT, type TranslationKey } from '../../libs/i18n';
 
 // A structural subset of react-navigation's `BottomTabBarProps` — only the
@@ -41,6 +42,7 @@ function FloatingBar({ state, navigation }: TabBarProps) {
   const t = useT();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { requireAccount } = useCanWrite();
 
   return (
     <View
@@ -92,7 +94,10 @@ function FloatingBar({ state, navigation }: TabBarProps) {
           size={FloatingTabBar.fabSize}
           style={Shadow.medium}
           icon={(color, size) => <Ionicons name="add" size={size} color={color} />}
-          onPress={() => router.push('/compose')}
+          onPress={() => {
+            if (!requireAccount()) return;
+            router.push('/compose');
+          }}
         />
       </View>
     </View>

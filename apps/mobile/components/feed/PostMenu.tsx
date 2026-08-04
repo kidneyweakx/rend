@@ -5,6 +5,7 @@ import { Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
 import { IconSize, Radius, Size, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { blockAuthor, deletePost, reportPost } from '../../libs/api/xrend';
+import { useCanWrite } from '../../libs/auth/use-can-write';
 import { useT, type TranslationKey } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { ThemedButton, ThemedIconButton, ThemedText } from '../themed';
@@ -27,6 +28,7 @@ interface PostMenuProps {
 export function PostMenu({ post, isMine, onRemoved }: PostMenuProps) {
   const t = useT();
   const { theme } = useTheme();
+  const { requireAccount } = useCanWrite();
   const [open, setOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -105,6 +107,9 @@ export function PostMenu({ post, isMine, onRemoved }: PostMenuProps) {
         accessibilityLabel={t('post.menu')}
         size={32}
         onPress={() => {
+          // Everything in this sheet writes — report, block, delete — so the
+          // gate is on opening it rather than on each row inside.
+          if (!requireAccount()) return;
           hapticsBridge.tap();
           setOpen(true);
         }}

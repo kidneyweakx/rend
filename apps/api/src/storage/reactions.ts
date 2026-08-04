@@ -25,10 +25,15 @@ export function emptyPostReactions(): PostReactions {
   return { counts: emptyReactionCounts(), viewer: null };
 }
 
+/**
+ * `viewerId` is null for a guest: the counts are public and still read, but
+ * there is nobody whose own reaction could be highlighted. The key comparison
+ * below never matches null, so this needs no special case.
+ */
 export async function readReactions(
   bucket: R2Bucket,
   postId: string,
-  viewerId: string
+  viewerId: string | null
 ): Promise<PostReactions> {
   const result = emptyPostReactions();
   const prefix = reactionPrefix(postId);
@@ -58,7 +63,7 @@ export async function readReactions(
 export async function readReactionsFor(
   bucket: R2Bucket,
   postIds: readonly string[],
-  viewerId: string
+  viewerId: string | null
 ): Promise<Map<string, PostReactions>> {
   const entries = await Promise.all(
     postIds.map(async (id) => [id, await readReactions(bucket, id, viewerId)] as const)
