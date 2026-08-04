@@ -68,7 +68,16 @@ async function currentUserId(env: Env, authorization: string | undefined): Promi
   const [scheme, ...rest] = authorization.split(' ');
   if (scheme?.toLowerCase() !== 'bearer') return null;
   const token = rest.join(' ').trim();
-  return token ? verifyToken(env.SESSION_SECRET, token) : null;
+  if (!token) return null;
+  // Only the signature is checked here. This decides whether a passkey ceremony
+  // *adds* to an account or starts a new one, and the verify step writes the
+  // credential against whatever id comes back — so a stale epoch would silently
+  // attach a device to an account that was signed out everywhere.
+  const claims = await verifyToken(env.SESSION_SECRET, token);
+  if (!claims) return null;
+
+  const user = await getUser(env.XREND_BUCKET, claims.userId);
+  return user && user.tokenEpoch === claims.tokenEpoch ? claims.userId : null;
 }
 
 async function methodsFor(bucket: R2Bucket, userId: string): Promise<AuthMethod[]> {
@@ -77,10 +86,16 @@ async function methodsFor(bucket: R2Bucket, userId: string): Promise<AuthMethod[
 }
 
 async function sessionFor(env: Env, userId: string): Promise<Session> {
+  // Every ceremony that reaches here has already written the account, so the
+  // record is there to read. Defaulting to 0 rather than throwing would mint a
+  // token that `requireSession` then rejects on the very next request.
+  const user = await getUser(env.XREND_BUCKET, userId);
+  if (!user) throw new Error(`sessionFor(${userId}) ran before the account was written.`);
+
   return {
     userId,
     handle: handleFor(userId),
-    token: await issueToken(env.SESSION_SECRET, userId),
+    token: await issueToken(env.SESSION_SECRET, userId, user.tokenEpoch),
     fediverseHandle: fediverseHandleFor(env, userId),
     authMethods: await methodsFor(env.XREND_BUCKET, userId),
   };

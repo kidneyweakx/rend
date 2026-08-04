@@ -1,12 +1,15 @@
-import { ScrollView, StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  SettingsProfileCard,
   SettingsRow,
   SettingsSection,
   SettingsSwitchRow,
 } from '../../components/settings/SettingsList';
-import { Spacing, bottomPad } from '../../constants/DesignSystem';
+import { ThemedText } from '../../components/themed';
+import { Spacing, tabBarBottomPad } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { useSession } from '../../libs/auth/use-session';
 import { useI18n, useT } from '../../libs/i18n';
@@ -22,15 +25,18 @@ export default function SettingsScreen() {
   // Always present: this screen only exists behind the signed-in guard, and the
   // session is read synchronously from MMKV. No loading state to get wrong.
   const account = useSession();
+  const version = Constants.expoConfig?.version;
 
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={[
         styles.content,
-        { paddingBottom: bottomPad(insets) + Spacing.xl },
+        { paddingBottom: tabBarBottomPad(insets) + Spacing.xl },
       ]}
       showsVerticalScrollIndicator={false}>
+      <SettingsProfileCard handle={account?.handle ?? ''} subtitle={t('settings.handle.help')} />
+
       <SettingsSection title={t('settings.appearance')}>
         <SettingsRow
           icon="color-palette-outline"
@@ -59,13 +65,6 @@ export default function SettingsScreen() {
       </SettingsSection>
 
       <SettingsSection title={t('settings.account')}>
-        <SettingsRow
-          icon="person-circle-outline"
-          label={t('settings.handle')}
-          description={t('settings.handle.help')}
-          value={account?.handle ?? ''}
-          trailing="none"
-        />
         <SettingsRow
           icon="document-text-outline"
           label={t('myPosts.title')}
@@ -122,6 +121,19 @@ export default function SettingsScreen() {
           onPress={() => router.push('/settings/about')}
         />
       </SettingsSection>
+
+      {/* Brand name is not translated (rule 11). The version comes from the
+          build rather than a literal, so it cannot drift out of date. */}
+      <View style={styles.appInfo}>
+        <ThemedText variant="titleSmall" tone="tertiary">
+          xrend
+        </ThemedText>
+        {version ? (
+          <ThemedText variant="captionSmall" tone="tertiary">
+            {version}
+          </ThemedText>
+        ) : null}
+      </View>
     </ScrollView>
   );
 }
@@ -130,5 +142,10 @@ const styles = StyleSheet.create({
   content: {
     gap: Spacing.lg,
     padding: Spacing.screenPadding,
+  },
+  appInfo: {
+    alignItems: 'center',
+    gap: Spacing.xxs,
+    paddingTop: Spacing.xs,
   },
 });

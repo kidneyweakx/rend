@@ -14,6 +14,7 @@ import {
   isAppleSupported,
   registerPasskey,
   signInWithApple,
+  signOutOtherDevices,
 } from '../../libs/auth';
 import { useSession } from '../../libs/auth/use-session';
 import { useT, type TranslationKey } from '../../libs/i18n';
@@ -35,6 +36,9 @@ export default function SecurityScreen() {
   const [busy, setBusy] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
+  // Confirmation is worth showing: the whole action is invisible from this
+  // device, so without it there is nothing to tell you it worked.
+  const [signedOutOthers, setSignedOutOthers] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -93,6 +97,34 @@ export default function SecurityScreen() {
   };
 
   const onlyOne = (credentials?.length ?? 0) <= 1;
+
+  /**
+   * Confirmed, because it logs out real devices — but not spelled out the way
+   * deletion is: nothing is destroyed here, and anyone locked out can sign back
+   * in with their passkey.
+   */
+  const confirmSignOutOthers = () => {
+    Alert.alert(t('settings.signOutOthers.confirm'), t('settings.signOutOthers.detail'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('settings.signOutOthers.action'),
+        onPress: () => {
+          void (async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              await signOutOtherDevices();
+              setSignedOutOthers(true);
+            } catch (caught) {
+              setError(caught instanceof AuthError ? caught.reason : 'unknown');
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      },
+    ]);
+  };
 
   /**
    * Two steps on purpose. This is irreversible and there is no recovery path —
@@ -196,6 +228,20 @@ export default function SecurityScreen() {
         ) : null}
 
         <SettingsSection title={t('settings.account')}>
+          {/* For a phone you cannot get back. Ends every other session without
+              touching the credentials, so the passkey that gets you back in
+              still works — and this device keeps its own session. */}
+          <SettingsRow
+            icon="phone-portrait-outline"
+            label={t('settings.signOutOthers')}
+            description={
+              signedOutOthers
+                ? t('settings.signOutOthers.done')
+                : t('settings.signOutOthers.help')
+            }
+            trailing="none"
+            onPress={confirmSignOutOthers}
+          />
           <SettingsRow
             icon="log-out-outline"
             label={t('settings.signOut')}

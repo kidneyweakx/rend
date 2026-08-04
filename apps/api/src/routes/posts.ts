@@ -17,7 +17,7 @@ import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, forbidden, nightSnackOnly, notFound, tooHot } from '../http';
 import { limitPostWrites, limitReactions } from '../middleware/rate-limit';
-import { requireActiveAccount, requireSession } from '../session';
+import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import { createPostId, deletePost, getPost, getPosts, listAuthorPosts, putPost } from '../storage/posts';
 import type { StoredPost } from '../storage/posts';
@@ -27,6 +27,7 @@ import {
   readReactionsFor,
   setReaction,
 } from '../storage/reactions';
+import { deleteReportsFor } from '../storage/moderation';
 import { linkTopics, unlinkTopics } from '../storage/topics';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
@@ -35,13 +36,8 @@ export const postRoutes = new Hono<AppBindings>();
 
 postRoutes.use('*', requireSession);
 
-// A path guard protects the optional report handler whenever it is registered,
-// without inventing a placeholder route when that feature is absent.
-
-// Mutations additionally confirm the account still exists. A session token is a
-// stateless HMAC, so it outlives the account it names — without this, someone
-// who kept their token could keep posting after asking to be deleted. Reads skip
-// the check: a deleted account has nothing left to read.
+// `requireSession` already proves the account exists and that the token has not
+// been signed out, so nothing here needs a second gate — see `src/session.ts`.
 
 /**
  * `POST /v1/posts`
@@ -50,7 +46,7 @@ postRoutes.use('*', requireSession);
  * by calling the same `soften()` locally, but the stored text is whatever the
  * server computed — a patched client cannot publish an uncooled post.
  */
-postRoutes.post('/', limitPostWrites, requireActiveAccount, validate('json', CreatePostInputSchema), async (c) => {
+postRoutes.post('/', limitPostWrites, validate('json', CreatePostInputSchema), async (c) => {
   const input = c.req.valid('json');
   const now = new Date();
 
@@ -168,7 +164,7 @@ postRoutes.get('/:id', async (c) => {
   return c.json(toWirePost(post, reactions));
 });
 
-postRoutes.delete('/:id', requireActiveAccount, async (c) => {
+postRoutes.delete('/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
@@ -180,6 +176,9 @@ postRoutes.delete('/:id', requireActiveAccount, async (c) => {
   // still there, so retrying the delete finds it and picks up where it stopped —
   // deleting the body first would 404 the retry and orphan the leftovers.
   await deleteReactionsFor(c.env.XREND_BUCKET, id);
+  // Reports outlive the thing they were about otherwise — nothing reads them
+  // once the post is gone, so they are pure accumulation in the bucket.
+  await deleteReportsFor(c.env.XREND_BUCKET, id);
   await unlinkTopics(c.env.XREND_BUCKET, id, post.topics);
   await deletePost(c.env.XREND_BUCKET, post);
 
@@ -199,7 +198,7 @@ postRoutes.delete('/:id', requireActiveAccount, async (c) => {
  * `PUT /v1/posts/:id/reaction` — 🧋 / 🫠 / ☁️, or `null` to take it back.
  * Idempotent: one object per (post, user), so double-tapping cannot double-count.
  */
-postRoutes.put('/:id/reaction', limitReactions, requireActiveAccount, validate('json', ReactInputSchema), async (c) => {
+postRoutes.put('/:id/reaction', limitReactions, validate('json', ReactInputSchema), async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 

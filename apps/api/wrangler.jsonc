@@ -80,7 +80,11 @@
     // Passkeys. Falls back to FEDIVERSE_DOMAIN when empty; with both empty the
     // passkey routes 404. Must match the app's Associated Domains entitlement
     // and the apple-app-site-association file served from that host.
-    "WEBAUTHN_RP_ID": "",
+    //
+    // Permanent. WebAuthn has no rpID migration: passkeys registered here are
+    // invalid anywhere else, and Settings refuses to remove an account's last
+    // credential — so changing this locks people out rather than degrading.
+    "WEBAUTHN_RP_ID": "xrend.app",
     // Android sends `android:apk-key-hash:<base64>` as its origin, which cannot
     // be derived from the domain. Comma separated.
     //
@@ -114,6 +118,9 @@
 
   // Secrets — never in this file:
   //   wrangler secret put SESSION_SECRET     (required)
+  //   wrangler secret put OPERATOR_TOKEN     (required before real users: without
+  //                                           it /v1/operator 404s and automatic
+  //                                           hiding has no undo)
   //   wrangler secret put GEMINI_API_KEY     (optional, enables the Gemini path)
   // and set AI_GATEWAY_BASE_URL to your Cloudflare AI Gateway google-ai-studio
   // endpoint, e.g.

@@ -13,7 +13,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { IconSize, Size, Spacing } from '../../constants/DesignSystem';
+import { IconSize, Radius, Size, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { useT } from '../../libs/i18n';
 import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
@@ -88,10 +88,7 @@ export function SettingsSection({
   return (
     <View style={[styles.section, style]}>
       {title ? (
-        <ThemedText
-          variant="captionSmall"
-          tone="tertiary"
-          style={styles.sectionTitle}>
+        <ThemedText variant="titleSmall" tone="secondary" style={styles.sectionTitle}>
           {title}
         </ThemedText>
       ) : null}
@@ -113,6 +110,50 @@ export function SettingsSection({
         ))}
       </ThemedSurface>
     </View>
+  );
+}
+
+/**
+ * The identity card at the top of the settings screen.
+ *
+ * Not pressable and with no chevron, unlike the equivalent in most apps: an
+ * xrend handle is assigned, unchangeable, and there is no profile to edit. A
+ * row that looks tappable but goes nowhere is a worse lie than no row.
+ *
+ * The monogram is the first character of the real handle. Nothing here is
+ * generated — if the account has no fediverse address the second line is
+ * omitted rather than filled in with a plausible-looking one (rule 8).
+ */
+export function SettingsProfileCard({
+  handle,
+  subtitle,
+}: {
+  handle: string;
+  subtitle?: string;
+}) {
+  const { theme } = useTheme();
+  // Spread rather than `charAt`, so a handle starting with an emoji or any
+  // other surrogate pair does not get sliced in half.
+  const monogram = [...handle][0] ?? '';
+
+  return (
+    <ThemedSurface variant="card" style={styles.profile}>
+      <View style={[styles.monogram, { backgroundColor: theme.background.tertiary }]}>
+        <ThemedText variant="headlineMedium" tone="accent">
+          {monogram}
+        </ThemedText>
+      </View>
+      <View style={styles.profileCopy}>
+        <ThemedText variant="titleLarge" numberOfLines={1}>
+          {handle}
+        </ThemedText>
+        {subtitle ? (
+          <ThemedText variant="bodySmall" tone="secondary" numberOfLines={1}>
+            {subtitle}
+          </ThemedText>
+        ) : null}
+      </View>
+    </ThemedSurface>
   );
 }
 
@@ -321,11 +362,27 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     paddingHorizontal: Spacing.xs,
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
   },
   card: {
     overflow: 'hidden',
+  },
+  profile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    padding: Spacing.md,
+  },
+  monogram: {
+    width: Size.avatarMedium,
+    height: Size.avatarMedium,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: Spacing.xxs,
   },
   separator: {
     height: StyleSheet.hairlineWidth,

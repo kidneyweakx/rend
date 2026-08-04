@@ -55,6 +55,48 @@ export async function countReporters(bucket: R2Bucket, postId: string): Promise<
   return total;
 }
 
+/**
+ * Why a post was reported, for the operator deciding what to do about it.
+ *
+ * Reporter ids are deliberately dropped. Judging the content does not need to
+ * know who objected, and one row per person per post already guarantees that a
+ * count of three means three different people — which is the only thing the
+ * identities would have been used to establish.
+ */
+export interface ReportDetail {
+  reason: ReportReason;
+  note: string | null;
+  createdAt: number;
+}
+
+export async function listReportsFor(bucket: R2Bucket, postId: string): Promise<ReportDetail[]> {
+  const prefix = `${REPORTS_PREFIX}${postId}/`;
+  const details: ReportDetail[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const listed: R2Objects = await bucket.list({ prefix, limit: 1000, cursor });
+    const loaded = await Promise.all(
+      listed.objects.map(async (object) => {
+        const body = await bucket.get(object.key);
+        if (!body) return null;
+        const parsed = (await body.json()) as Partial<StoredReport>;
+        return parsed.reason
+          ? {
+              reason: parsed.reason,
+              note: parsed.note ?? null,
+              createdAt: parsed.createdAt ?? 0,
+            }
+          : null;
+      })
+    );
+    for (const detail of loaded) if (detail) details.push(detail);
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+
+  return details.sort((a, b) => a.createdAt - b.createdAt);
+}
+
 export async function deleteReportsFor(bucket: R2Bucket, postId: string): Promise<void> {
   let cursor: string | undefined;
 

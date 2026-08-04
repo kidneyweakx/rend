@@ -3,7 +3,7 @@ import * as AppleAuthentication from 'expo-apple-authentication';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ThemedButton, ThemedText } from '../components/themed';
+import { ThemedButton, ThemedText, readableTextOn } from '../components/themed';
 import { IconSize, Radius, Spacing, bottomPad } from '../constants/DesignSystem';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -101,7 +101,9 @@ export default function SignInScreen() {
                 <Ionicons
                   name="key-outline"
                   size={IconSize.sm}
-                  color={theme.background.primary}
+                  // Same helper `ThemedButton` uses for its label, so the icon
+                  // and the text next to it can never disagree on a pale accent.
+                  color={readableTextOn(theme.accent)}
                 />
               }
             />

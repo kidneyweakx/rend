@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { Spacing } from '../../constants/DesignSystem';
+import { Radius, Size, Spacing } from '../../constants/DesignSystem';
+import { useTheme } from '../../context/ThemeContext';
 import { useT, type TranslationKey } from '../../libs/i18n';
 import type { ApiErrorCode } from '../../libs/api/client';
 import { PostCardSkeleton, ThemedButton, ThemedText } from '../themed';
@@ -21,18 +22,36 @@ export function FeedLoading() {
   );
 }
 
+/**
+ * The disc an empty state sits behind. The emoji is deliberate — an Ionicon
+ * here would be more consistent with the rest of the chrome and less like this
+ * app. It is decoration, so it stays hidden from screen readers; the heading
+ * underneath already says what happened.
+ */
+function StateBadge({ emoji }: { emoji: string }) {
+  const { theme } = useTheme();
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.badge, { backgroundColor: theme.background.tertiary }]}>
+      <Text style={styles.emoji}>{emoji}</Text>
+    </View>
+  );
+}
+
 export function FeedEmpty({ onCompose }: { onCompose: () => void }) {
   const t = useT();
   return (
     <View style={styles.centered}>
-      <Text style={styles.emoji}>☁️</Text>
+      <StateBadge emoji="☁️" />
       <ThemedText variant="headlineMedium" style={styles.center}>
         {t('feed.empty.title')}
       </ThemedText>
       <ThemedText variant="bodyMedium" tone="secondary" style={styles.center}>
         {t('feed.empty.body')}
       </ThemedText>
-      <ThemedButton label={t('feed.empty.action')} onPress={onCompose} size="lg" />
+      <ThemedButton label={t('feed.empty.action')} onPress={onCompose} />
     </View>
   );
 }
@@ -41,14 +60,14 @@ export function FeedError({ code, onRetry }: { code: ApiErrorCode; onRetry: () =
   const t = useT();
   return (
     <View style={styles.centered}>
-      <Text style={styles.emoji}>🫠</Text>
+      <StateBadge emoji="🫠" />
       <ThemedText variant="headlineMedium" style={styles.center}>
         {t('feed.error.title')}
       </ThemedText>
       <ThemedText variant="bodyMedium" tone="secondary" style={styles.center}>
         {t(`error.${code}` as TranslationKey)}
       </ThemedText>
-      <ThemedButton label={t('common.retry')} onPress={onRetry} variant="secondary" size="lg" />
+      <ThemedButton label={t('common.retry')} onPress={onRetry} variant="secondary" />
     </View>
   );
 }
@@ -74,9 +93,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.xxl,
     paddingVertical: Spacing.xxxl,
   },
+  badge: {
+    width: Size.recommendedTouchTarget + Spacing.md,
+    height: Size.recommendedTouchTarget + Spacing.md,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.xxs,
+  },
   emoji: {
-    fontSize: 56,
-    lineHeight: 68,
+    // Not part of the type scale — this is an illustration glyph sized to the
+    // badge, not text (rule 2 covers the latter).
+    fontSize: 30,
+    lineHeight: 38,
   },
   center: {
     textAlign: 'center',

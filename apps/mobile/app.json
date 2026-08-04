@@ -12,7 +12,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "gg.solidarity.xrend",
       "usesAppleSignIn": true,
-      "associatedDomains": ["webcredentials:xrend.example"]
+      "associatedDomains": ["webcredentials:xrend.app"]
     },
     "android": {
       "package": "gg.solidarity.xrend",

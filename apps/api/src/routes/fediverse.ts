@@ -25,6 +25,7 @@ import {
 } from '../storage/fediverse';
 import { isPostId } from '../storage/keys';
 import { deletePost, getPost } from '../storage/posts';
+import { deleteReportsFor } from '../storage/moderation';
 import { deleteReactionsFor } from '../storage/reactions';
 import { unlinkTopics } from '../storage/topics';
 import { getUser, userIdForUsername } from '../storage/users';
@@ -224,6 +225,7 @@ async function handleInbox(c: Context<AppBindings>) {
       if (post?.remote && post.remote.objectId === target) {
         await deletePost(bucket, post);
         await deleteReactionsFor(bucket, postId);
+        await deleteReportsFor(bucket, postId);
         await unlinkTopics(bucket, postId, post.topics ?? []);
       }
       await forgetIngested(bucket, target);

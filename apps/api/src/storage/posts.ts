@@ -144,6 +144,69 @@ export async function hidePost(
   return hidden;
 }
 
+/** Put a hidden post back into circulation. The inverse of {@link hidePost}. */
+export async function restorePost(bucket: R2Bucket, post: StoredPost): Promise<StoredPost> {
+  const restored: StoredPost = { ...post, hiddenAt: null };
+  await putPost(bucket, restored);
+  return restored;
+}
+
+export interface HiddenPostWindow {
+  postIds: string[];
+  /** Feed back as `cursor`. `null` when the archive is exhausted. */
+  nextCursor: string | null;
+  /**
+   * True when the scan stopped on its call budget with objects still unread.
+   *
+   * Hidden posts are rare and scattered through `posts/`, so a page of them can
+   * cost several list calls. The review UI has to say it did not reach the end
+   * rather than imply an empty page means an empty queue.
+   */
+  truncated: boolean;
+}
+
+/**
+ * Posts that reports pulled from circulation, newest first.
+ *
+ * The hidden flag is in customMetadata, so this reads no objects — same trick as
+ * the feed's candidate scan, in reverse: that one drops `x === '1'`, this one
+ * keeps only those.
+ */
+export async function listHiddenPosts(
+  bucket: R2Bucket,
+  wanted: number,
+  cursor?: string
+): Promise<HiddenPostWindow> {
+  const postIds: string[] = [];
+  let nextCursor: string | null = cursor ?? null;
+  let more = true;
+  let calls = 0;
+
+  while (more && postIds.length < wanted && calls < MAX_HIDDEN_LIST_CALLS) {
+    const listed: R2Objects = await bucket.list({
+      prefix: POSTS_PREFIX,
+      limit: 1000,
+      cursor: nextCursor ?? undefined,
+      include: ['customMetadata'],
+    });
+    calls += 1;
+
+    for (const object of listed.objects) {
+      if (object.customMetadata?.x !== '1') continue;
+      const id = postIdFromKey(object.key);
+      if (id) postIds.push(id);
+    }
+
+    more = listed.truncated;
+    nextCursor = listed.truncated ? listed.cursor : null;
+  }
+
+  return { postIds, nextCursor, truncated: more && postIds.length < wanted };
+}
+
+/** 4000 objects scanned per request. Enough to be useful, bounded enough to return. */
+const MAX_HIDDEN_LIST_CALLS = 4;
+
 export async function getPost(bucket: R2Bucket, postId: string): Promise<StoredPost | null> {
   const object = await bucket.get(postKey(postId));
   if (!object) return null;

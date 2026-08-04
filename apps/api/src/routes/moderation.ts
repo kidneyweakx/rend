@@ -9,7 +9,7 @@ import { Hono } from 'hono';
 import type { AppBindings } from '../env';
 import { limitReports } from '../middleware/rate-limit';
 import { badRequest, notFound } from '../http';
-import { requireActiveAccount, requireSession } from '../session';
+import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import {
   blockUser,
@@ -44,7 +44,6 @@ moderationRoutes.use('/reports', limitReports);
  */
 moderationRoutes.post(
   '/reports',
-  requireActiveAccount,
   validate('json', CreateReportInputSchema),
   async (c) => {
     const { postId, reason, note } = c.req.valid('json');
@@ -84,7 +83,7 @@ moderationRoutes.post(
  * It takes effect in ranking rather than in the app, so a blocked person's posts
  * do not merely get hidden on one device — they stop being served.
  */
-moderationRoutes.put('/blocks/:userId', requireActiveAccount, async (c) => {
+moderationRoutes.put('/blocks/:userId', async (c) => {
   const blockedId = decodeURIComponent(c.req.param('userId'));
   if (!blockedId) throw badRequest('That is not a user id.');
   if (blockedId === c.var.userId) throw badRequest('你沒辦法封鎖你自己。');
@@ -93,7 +92,7 @@ moderationRoutes.put('/blocks/:userId', requireActiveAccount, async (c) => {
   return c.body(null, 204);
 });
 
-moderationRoutes.delete('/blocks/:userId', requireActiveAccount, async (c) => {
+moderationRoutes.delete('/blocks/:userId', async (c) => {
   await unblockUser(c.env.XREND_BUCKET, c.var.userId, decodeURIComponent(c.req.param('userId')));
   return c.body(null, 204);
 });

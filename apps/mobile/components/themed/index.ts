@@ -4,6 +4,8 @@ export { ThemedButton } from './ThemedButton';
 export type { ButtonHaptic, ButtonSize, ButtonVariant, ThemedButtonProps } from './ThemedButton';
 export { ThemedIconButton } from './ThemedIconButton';
 export type { ThemedIconButtonProps } from './ThemedIconButton';
+export { ThemedInput } from './ThemedInput';
+export type { ThemedInputProps } from './ThemedInput';
 export { ThemedSurface } from './ThemedSurface';
 export type { SurfaceVariant, ThemedSurfaceProps } from './ThemedSurface';
 export { ThemedText } from './ThemedText';

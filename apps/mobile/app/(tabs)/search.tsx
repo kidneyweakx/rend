@@ -1,24 +1,23 @@
 import type { SearchResponse, TopicSummary } from '@repo/core';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PostCard } from '../../components/feed/PostCard';
-import { ThemedSurface, ThemedText } from '../../components/themed';
+import { TopicRow } from '../../components/feed/TopicRow';
+import { ThemedInput, ThemedText } from '../../components/themed';
 import {
   IconSize,
   Radius,
   Size,
   Spacing,
   Typography,
-  bottomPad,
+  tabBarBottomPad,
 } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { fetchTopics, search } from '../../libs/api/xrend';
 import { useT } from '../../libs/i18n';
-import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
 import { useShowOriginals } from '../../libs/prefs';
 
 const DEBOUNCE_MS = 300;
@@ -32,7 +31,6 @@ const DEBOUNCE_MS = 300;
  */
 export default function SearchScreen() {
   const t = useT();
-  const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const [showOriginals] = useShowOriginals();
@@ -86,14 +84,6 @@ export default function SearchScreen() {
     };
   }, [trimmed]);
 
-  const openTopic = useCallback(
-    (topic: string) => {
-      hapticsBridge.tap();
-      router.push({ pathname: '/topic/[name]', params: { name: topic } });
-    },
-    [router]
-  );
-
   const shownTopics = results?.topics ?? directory;
 
   return (
@@ -106,38 +96,33 @@ export default function SearchScreen() {
         <ThemedText variant="headlineLarge">{t('search.title')}</ThemedText>
       </View>
 
-      <View
-        style={[
-          styles.field,
-          { backgroundColor: theme.background.secondary, borderColor: theme.glassBorder },
-        ]}>
-        <Ionicons name="search" size={IconSize.sm} color={theme.text.tertiary} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={t('search.placeholder')}
-          placeholderTextColor={theme.text.tertiary}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          style={[styles.input, { color: theme.text.primary }]}
-        />
-        {query ? (
-          <Pressable
-            onPress={() => setQuery('')}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-            style={styles.clear}>
-            <Ionicons name="close-circle" size={IconSize.md} color={theme.text.tertiary} />
-          </Pressable>
-        ) : null}
-      </View>
+      <ThemedInput
+        containerStyle={styles.field}
+        value={query}
+        onChangeText={setQuery}
+        placeholder={t('search.placeholder')}
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="search"
+        leading={<Ionicons name="search" size={IconSize.sm} color={theme.text.tertiary} />}
+        trailing={
+          query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+              style={styles.clear}>
+              <Ionicons name="close-circle" size={IconSize.md} color={theme.text.tertiary} />
+            </Pressable>
+          ) : null
+        }
+      />
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: bottomPad(insets) + Spacing.xxl },
+          { paddingBottom: tabBarBottomPad(insets) + Spacing.xxl },
         ]}>
         {error ? (
           <ThemedText variant="bodyMedium" tone="error">
@@ -157,7 +142,7 @@ export default function SearchScreen() {
             ) : null}
             <View style={styles.topics}>
               {shownTopics.map((topic) => (
-                <TopicRow key={topic.name} topic={topic} onPress={() => openTopic(topic.name)} />
+                <TopicRow key={topic.name} topic={topic} />
               ))}
             </View>
           </View>
@@ -218,30 +203,6 @@ export default function SearchScreen() {
   );
 }
 
-function TopicRow({ topic, onPress }: { topic: TopicSummary; onPress: () => void }) {
-  const t = useT();
-  const { theme } = useTheme();
-
-  return (
-    <Pressable onPress={onPress} accessibilityRole="link" accessibilityLabel={`#${topic.name}`}>
-      <ThemedSurface variant="card" style={styles.topicRow}>
-        <View style={styles.topicText}>
-          <ThemedText variant="titleMedium" tone="accent">
-            #{topic.name}
-          </ThemedText>
-          <ThemedText variant="captionSmall" tone="tertiary">
-            {t('topic.softness', { percent: Math.round(topic.softness * 100) })} ·{' '}
-            {topic.sampled
-              ? t('topic.postCount.sampled', { count: topic.postCount })
-              : t('topic.postCount', { count: topic.postCount })}
-          </ThemedText>
-        </View>
-        <Ionicons name="chevron-forward" size={IconSize.sm} color={theme.text.tertiary} />
-      </ThemedSurface>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
@@ -251,19 +212,7 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm,
   },
   field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
     marginHorizontal: Spacing.screenPadding,
-    minHeight: Size.minTouchTarget,
-    paddingHorizontal: Spacing.sm,
-    borderRadius: Radius.chip,
-    borderWidth: 1,
-  },
-  input: {
-    ...Typography.bodyMedium,
-    flex: 1,
-    paddingVertical: Spacing.xs,
   },
   clear: {
     alignItems: 'center',
@@ -280,15 +229,5 @@ const styles = StyleSheet.create({
   },
   topics: {
     gap: Spacing.xs,
-  },
-  topicRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    padding: Spacing.md,
-  },
-  topicText: {
-    flex: 1,
-    gap: 2,
   },
 });

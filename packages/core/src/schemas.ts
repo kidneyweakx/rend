@@ -234,6 +234,18 @@ export const SessionSchema = v.object({
   authMethods: v.array(AuthMethodSchema),
 });
 
+/**
+ * What 「登出所有裝置」 gives back.
+ *
+ * A freshly minted token for the device that asked. Bumping the epoch kills
+ * every token for the account including the caller's own, and signing someone
+ * out of the phone in their hand as the price of securing the one they lost is
+ * a good way to make them not do it.
+ */
+export const SessionTokenSchema = v.object({
+  token: v.string(),
+});
+
 export const ErrorResponseSchema = v.object({
   error: v.object({
     code: v.string(),
@@ -254,4 +266,5 @@ export type FeedQuery = v.InferOutput<typeof FeedQuerySchema>;
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>;
 export type AuthoredPostsResponse = v.InferOutput<typeof AuthoredPostsResponseSchema>;
 export type Session = v.InferOutput<typeof SessionSchema>;
+export type SessionToken = v.InferOutput<typeof SessionTokenSchema>;
 export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;

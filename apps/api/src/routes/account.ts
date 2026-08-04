@@ -4,11 +4,11 @@ import type { AppBindings } from '../env';
 import { deleteActorActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
-import { requireActiveAccount, requireSession } from '../session';
+import { requireSession } from '../session';
 
 export const accountRoutes = new Hono<AppBindings>();
 
-accountRoutes.use('*', requireSession, requireActiveAccount);
+accountRoutes.use('*', requireSession);
 
 /**
  * `DELETE /v1/account`

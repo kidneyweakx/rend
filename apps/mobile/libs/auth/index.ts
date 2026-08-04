@@ -12,6 +12,7 @@ import {
   AccountDeletionSchema,
   PasskeyOptionsResponseSchema,
   SessionSchema,
+  SessionTokenSchema,
   type AccountDeletion,
   type Session,
 } from '@repo/core';
@@ -51,6 +52,39 @@ export async function deleteAccount(): Promise<AccountDeletion> {
 
 /** Enough for any plausible account; the bound exists so a bug cannot spin here. */
 const MAX_DELETE_PASSES = 8;
+
+/**
+ * 「登出其他裝置」 — end every session except this one.
+ *
+ * What to reach for when a phone is lost. The server bumps the account's token
+ * epoch, which kills every token ever issued for it, and hands back a fresh one
+ * so this device stays signed in.
+ *
+ * Credentials are untouched: this ends sessions, it does not remove the passkey
+ * on the lost phone. Removing that is a separate, deliberate act in the same
+ * screen — and the last one cannot be removed at all, because that would lock
+ * the owner out for good.
+ */
+export async function signOutOtherDevices(): Promise<void> {
+  const current = readSessionSync();
+  if (!current) throw new AuthError('rejected');
+
+  let token: string;
+  try {
+    ({ token } = await apiRequest('/v1/session/revoke', {
+      method: 'POST',
+      token: requireToken(),
+      schema: SessionTokenSchema,
+    }));
+  } catch (error) {
+    throw new AuthError(authFailureFrom(error));
+  }
+
+  // The old token is already dead on the server by the time this resolves, so
+  // the replacement has to be persisted — dropping it here would sign this
+  // device out too, which is the one outcome the caller did not ask for.
+  saveSession({ ...current, token });
+}
 
 export type AuthFailure =
   | 'cancelled'

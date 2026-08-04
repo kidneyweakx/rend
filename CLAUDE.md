@@ -56,6 +56,23 @@ R2 沒有全文索引，我們也不假裝有：
 
 **安靜地截斷結果，然後讓畫面看起來像搜了全部，就是假資料。**
 
+### 我的貼文（`GET /v1/posts/mine`、`app/settings/my-posts.tsx`）
+
+作者能不能刪自己的貼文，不可以取決於排序有沒有選中它。
+
+- **索引是 `authors/<userId>/<postId>` 的零位元組物件**，寫在 `putPost()` 裡面 —— 不是各個路由自己記得呼叫。這樣 compose 和聯邦 ingest 都自動有索引，沒有任何建立貼文的路徑能忘記。`deletePost()` 收 `StoredPost` 而不是 id，就是為了刪得掉那條連結。
+- **作者其實也在 customMetadata 裡**（`meta.a`，`deleteAccount` 就是這樣掃的），所以索引不是「沒它就做不到」。索引是為了**誠實分頁**：過濾式掃描會在撞到頁數上限時停下來，然後畫面得說「只找了最近 N 則」—— 那對搜尋是合理答案，對「你自己寫過的東西」不是。
+- **被檢舉隱藏的貼文照樣列出來**，這是作者唯一還碰得到它們的地方。所以 `PostSchema` 有 `hidden`，`PostCard` 看到就畫「被檢舉後收起來了」。**隱藏的貼文畫得跟正常的一樣，等於跟作者說他的文還在。**
+
+### Operator review（`apps/api/src/routes/operator.ts`）
+
+自動隱藏是暫時的，不是判決。`AUTO_HIDE_REPORT_THRESHOLD` 個人就能把任何東西下架 —— 包括從別的站台拉進來的別人的貼文 —— 所以一定要有人能看、能還原。
+
+- **`GET /v1/operator/hidden` / `POST .../restore` / `DELETE ...`**，用 `OPERATOR_TOKEN` 這個 bearer secret，**不是**帶 operator 旗標的帳號：旗標藏在 session token 後面，而 session token 掉一支手機就變成別人的。
+- **沒設 `OPERATOR_TOKEN` 就整組 404**（不是 401）—— 跟 federation、passkey 同一套邏輯。收真實使用者之前一定要設，不然自動隱藏沒有回頭路。
+- **還原會一併刪掉那些檢舉。** 留著的話同一批已經判過的檢舉會在下一則進來時又把它推過門檻，還原只撐到下一次檢舉為止。
+- **回應不含檢舉人 id。** 判斷內容不需要知道誰檢舉的，而「一人一列」的 key 結構已經保證三則就是三個人 —— 那本來就是唯一需要身分來確認的事。
+
 ## Mandatory rules — read before writing UI code
 
 ### 1. Buttons → `ThemedButton` / `ThemedIconButton`
@@ -299,6 +316,15 @@ bun run ios
 - **`WEBAUTHN_RP_ID` / `APPLE_AUDIENCES` 沒設就 404**，跟 federation 一樣的邏輯。用錯 rpID 註冊的 passkey 不是「比較差的憑證」，是系統之後根本不會再提供的憑證。
 - **`DEV_AUTH_SECRET` 只能在本機。** 它會開啟 `POST /v1/auth/dev`，等於一個密碼。production 設了就是把帳號送給知道字串的人。
 
+### Session token 與「登出其他裝置」（`apps/api/src/session.ts`）
+
+Token 是 `<userId>.<epoch>.<HMAC("<userId>.<epoch>")>`。那個 epoch 存在帳號紀錄裡（`StoredUser.tokenEpoch`），`POST /v1/session/revoke` 把它加一 —— **所有發出去過的 token 一次全部失效**，然後回一個新的給發起請求的那台裝置。
+
+- **epoch 在 HMAC 涵蓋的範圍內。** 改掉它簽章就不對了，所以撤銷擋得住改過的 client。
+- **`requireSession` 每一次請求都讀一次帳號紀錄**，讀取路由也一樣。以前只有寫入路由檢查（`requireActiveAccount`，已經拿掉了），理由是「刪掉的帳號沒東西可讀」—— 那句話對，但跟撤銷無關：**被撤銷的 token 屬於一個活著的帳號**，後面有 feed、有貼文列表、有封鎖名單。只擋寫入的撤銷是設定畫面沒辦法誠實承諾的東西。代價是每個請求多一次小的 R2 讀取。
+- **不動憑證。** 這是結束 session，不是移除掉在那支手機上的 passkey —— 那是同一個畫面裡另一個刻意的動作，而且最後一組拒絕移除。
+- **舊的帳號紀錄沒有 `tokenEpoch`，`hydrate()` 補 0。** 不補的話 `undefined !== 0`，一次部署就會把所有人登出。
+
 App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定是 app 還是登入畫面，不會閃。
 
 ### 刪除帳號（`apps/api/src/account/delete.ts`）
@@ -308,7 +334,8 @@ App Review 5.1.1(v) 要求，但真正的理由更簡單：**貼文還在的「�
 - **衛星資料先刪，帳號紀錄最後刪。** 中途掛掉的話帳號還在，重試找得到、接得下去。反過來刪會把其他東西孤立在那裡，再也列舉不到。
 - **掃描有頁數上限。** 撞到上限就**不刪帳號紀錄**，回 `complete: false` 讓 client 再呼叫一次。**絕對不要在只刪一半的情況下回成功** —— 那是唯一比失敗更糟的結果。
 - **聯邦的 `Delete` 要在刪金鑰之前送出。** 金鑰沒了就簽不出來，沒簽名的 activity 每個站台都會丟掉。
-- **`requireActiveAccount` 掛在所有寫入路由上。** session token 是無狀態 HMAC，帳號刪了 token 還是驗得過 —— 沒有這道檢查，留著自己 token 的人可以在要求刪除之後繼續發文。讀取不檢查（刪掉的帳號沒東西可讀），因為那是一次額外的 R2 讀取。
+- **`requireSession` 會確認帳號還在。** session token 是無狀態 HMAC，帳號刪了 token 還是驗得過 —— 沒有這道檢查，留著自己 token 的人可以在要求刪除之後繼續發文。（這件事以前由 `requireActiveAccount` 只在寫入路由上做，現在跟 epoch 檢查一起併進 `requireSession`，讀取也一樣擋。）
+- **`authors/<userId>/` 的索引要跟著刪。** 掃描截斷的話一樣不刪帳號紀錄。
 
 ### AASA / assetlinks（`apps/api/src/routes/well-known.ts`）
 

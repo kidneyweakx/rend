@@ -1,11 +1,12 @@
-import { handleFor } from '@repo/core';
+import { handleFor, type SessionToken } from '@repo/core';
 import { Hono } from 'hono';
 import type { AppBindings } from '../env';
 import { notFound } from '../http';
 import { fediverseHandleFor } from './fediverse';
-import { requireSession } from '../session';
+import { limitAuthCeremonies } from '../middleware/rate-limit';
+import { issueToken, requireSession } from '../session';
 import { listCredentials } from '../storage/credentials';
-import { getUser } from '../storage/users';
+import { bumpTokenEpoch, getUser } from '../storage/users';
 
 export const sessionRoutes = new Hono<AppBindings>();
 
@@ -29,4 +30,30 @@ sessionRoutes.get('/', requireSession, async (c) => {
     authMethods: [...new Set(credentials.map((entry) => entry.method))],
     createdAt: user.createdAt,
   });
+});
+
+/**
+ * `POST /v1/session/revoke` — 「登出所有裝置」.
+ *
+ * The thing to reach for when a phone is lost. Bumping the account's token epoch
+ * invalidates every token ever issued for it; the caller gets a new one back so
+ * the device making the request stays signed in.
+ *
+ * Credentials are untouched on purpose. This ends sessions, it does not remove
+ * the passkey that can start a new one — and removing the last credential is
+ * refused elsewhere for the same reason: it would lock the owner out for good.
+ *
+ * Rate limited on the auth namespace: it is a read-modify-write on the account
+ * record, and it is reachable with nothing but a valid token.
+ */
+sessionRoutes.post('/revoke', limitAuthCeremonies, requireSession, async (c) => {
+  const tokenEpoch = await bumpTokenEpoch(c.env.XREND_BUCKET, c.var.userId);
+  // `requireSession` just read this account, so a null here means it was deleted
+  // in between — report that rather than minting a token for nobody.
+  if (tokenEpoch === null) throw notFound('This account no longer exists.');
+
+  const body: SessionToken = {
+    token: await issueToken(c.env.SESSION_SECRET, c.var.userId, tokenEpoch),
+  };
+  return c.json(body);
 });

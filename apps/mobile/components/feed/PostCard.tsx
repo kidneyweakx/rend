@@ -46,15 +46,34 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
 
   return (
     <ThemedSurface variant="card" style={styles.card}>
-      <View style={styles.header}>
-        <ThemedText variant="titleSmall" tone="secondary" style={styles.handle} numberOfLines={1}>
-          {post.author.handle}
-        </ThemedText>
-        <ThemedText variant="captionSmall" tone="tertiary">
-          {relativeTime(t, post.createdAt)}
-        </ThemedText>
-        {onRemoved ? (
-          <PostMenu post={post} isMine={post.author.id === viewerId} onRemoved={onRemoved} />
+      {/* Category first, the way savori leads a card with its pill. The two
+          conditional chips sit beside it because both are statements about the
+          text directly underneath. */}
+      <View style={styles.badges}>
+        <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+          <ThemedText variant="captionSmall" tone="secondary">
+            {CATEGORY_EMOJI[post.category]} {t(`category.${post.category}`)}
+          </ThemedText>
+        </View>
+
+        {/* Only ever true in 「我的貼文」 — the feed, topics and search never
+            return a hidden post. Drawn here rather than on that screen so a
+            post can never be rendered as live anywhere while it is not. */}
+        {post.hidden ? (
+          <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+            <ThemedText variant="captionSmall" tone="error">
+              {t('post.hidden')}
+            </ThemedText>
+          </View>
+        ) : null}
+
+        {post.softenedBy !== 'none' ? (
+          <View style={[styles.chip, { backgroundColor: theme.accentSoft }]}>
+            {/* Says which softener ran. Never claims AI for a regex. */}
+            <ThemedText variant="captionSmall" tone="secondary">
+              {t('post.softened')} · {t(`compose.cooled.engine.${post.softenedBy}`)}
+            </ThemedText>
+          </View>
         ) : null}
       </View>
 
@@ -90,37 +109,20 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
 
       {post.remote ? <RemoteAttribution remote={post.remote} /> : null}
 
-      <View style={styles.footer}>
-        <View style={styles.badges}>
-          <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
-            <ThemedText variant="captionSmall" tone="secondary">
-              {CATEGORY_EMOJI[post.category]} {t(`category.${post.category}`)}
-            </ThemedText>
-          </View>
-
-          {/* Only ever true in 「我的貼文」 — the feed, topics and search never
-              return a hidden post. Drawn here rather than on that screen so a
-              post can never be rendered as live anywhere while it is not. */}
-          {post.hidden ? (
-            <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
-              <ThemedText variant="captionSmall" tone="error">
-                {t('post.hidden')}
-              </ThemedText>
-            </View>
-          ) : null}
-
-          {post.softenedBy !== 'none' ? (
-            <View style={[styles.chip, { backgroundColor: theme.accentSoft }]}>
-              {/* Says which softener ran. Never claims AI for a regex. */}
-              <ThemedText variant="captionSmall" tone="secondary">
-                {t('post.softened')} · {t(`compose.cooled.engine.${post.softenedBy}`)}
-              </ThemedText>
-            </View>
-          ) : null}
-        </View>
-
-        <ReactionBar post={post} onChanged={onChanged} />
+      {/* Author under the content, then the actions — savori's order. */}
+      <View style={[styles.author, { borderTopColor: theme.glassBorder }]}>
+        <ThemedText variant="titleSmall" tone="secondary" style={styles.handle} numberOfLines={1}>
+          {post.author.handle}
+        </ThemedText>
+        <ThemedText variant="captionSmall" tone="tertiary">
+          {relativeTime(t, post.createdAt)}
+        </ThemedText>
+        {onRemoved ? (
+          <PostMenu post={post} isMine={post.author.id === viewerId} onRemoved={onRemoved} />
+        ) : null}
       </View>
+
+      <ReactionBar post={post} onChanged={onChanged} />
     </ThemedSurface>
   );
 }
@@ -130,10 +132,12 @@ const styles = StyleSheet.create({
     padding: Spacing.cardPadding,
     gap: Spacing.sm,
   },
-  header: {
+  author: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: Spacing.sm,
   },
   handle: {
     flex: 1,
@@ -142,9 +146,6 @@ const styles = StyleSheet.create({
     borderLeftWidth: 2,
     paddingLeft: Spacing.sm,
     gap: Spacing.xxs,
-  },
-  footer: {
-    gap: Spacing.sm,
   },
   badges: {
     flexDirection: 'row',

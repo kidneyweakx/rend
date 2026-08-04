@@ -90,6 +90,23 @@ export interface Env {
    * authenticator. Never set this in production — it is a password.
    */
   DEV_AUTH_SECRET?: string;
+
+  /**
+   * Bearer token for the operator review routes under `/v1/operator`.
+   *
+   * These are how a post that reports pulled from circulation gets looked at by
+   * a person and either restored or removed for good. Auto-hiding without them
+   * is a one-way door: three accounts can bury anything, permanently, and nobody
+   * can undo it.
+   *
+   * Absent ⇒ every operator route 404s, same as federation and passkeys. There is
+   * no user-session path to these: the operator is whoever holds this secret, not
+   * an account with a flag on it, because a flag on an account is one compromised
+   * session away from being someone else's.
+   *
+   * `wrangler secret put OPERATOR_TOKEN`. Long and random — it is a password.
+   */
+  OPERATOR_TOKEN?: string;
 }
 
 export interface AppBindings {

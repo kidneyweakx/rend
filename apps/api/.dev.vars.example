@@ -3,6 +3,15 @@
 # Required. Any random string locally; `wrangler secret put SESSION_SECRET` in prod.
 SESSION_SECRET=local-dev-secret-change-me
 
+# Bearer secret for the operator review routes under /v1/operator: the queue of
+# posts that reports pulled from circulation, and restore / remove-for-good.
+# Unset ⇒ those routes 404 and automatic hiding has no undo, so set it before
+# taking real users. `wrangler secret put OPERATOR_TOKEN` in prod — long and
+# random, it is a password.
+#
+#   curl -H "authorization: Bearer $OPERATOR_TOKEN" localhost:8787/v1/operator/hidden
+OPERATOR_TOKEN=local-operator-only
+
 # Where the feed comes from before you have users. Each source declares which
 # xrend category it maps to — nothing infers one from the content. Public posts
 # only; hot ones are refused rather than cooled and reposted.

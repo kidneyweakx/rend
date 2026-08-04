@@ -113,23 +113,13 @@ function bearerFrom(header: string | undefined): string | null {
 }
 
 /**
- * Confirms the account still exists, not just that the token verifies.
+ * Populates `c.var.userId`. Every authenticated route uses it.
  *
- * Session tokens are stateless HMACs, so deleting an account cannot invalidate
- * one — without this check, someone who kept their own token could keep posting
- * after asking us to delete them, which is precisely the promise deletion makes.
- *
- * Costs one small R2 read, so it guards mutations only. Reads are harmless: a
- * deleted account has nothing left to read.
+ * Three things have to hold, not one: the signature verifies, the account still
+ * exists, and the token's epoch is the account's current one. The last two need
+ * the account record, which is why this reads it — see the note at the top of
+ * the file for why that cost is on reads too.
  */
-export const requireActiveAccount = createMiddleware<AppBindings>(async (c, next) => {
-  if (!(await getUser(c.env.XREND_BUCKET, c.var.userId))) {
-    throw unauthorized('This account no longer exists.');
-  }
-  await next();
-});
-
-/** Populates `c.var.userId`. Every authenticated route uses it. */
 export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
   const token = bearerFrom(c.req.header('authorization'));
   if (!token) throw unauthorized();
@@ -139,9 +129,18 @@ export const requireSession = createMiddleware<AppBindings>(async (c, next) => {
     throw new Error('SESSION_SECRET is not configured — run `wrangler secret put SESSION_SECRET`.');
   }
 
-  const userId = await verifyToken(secret, token);
-  if (!userId) throw unauthorized('This session token did not verify.');
+  const claims = await verifyToken(secret, token);
+  if (!claims) throw unauthorized('This session token did not verify.');
 
-  c.set('userId', userId);
+  const user = await getUser(c.env.XREND_BUCKET, claims.userId);
+  // Deleting an account cannot invalidate a stateless HMAC, so without this
+  // someone who kept their token could keep posting after asking to be deleted.
+  if (!user) throw unauthorized('This account no longer exists.');
+  // Signed out everywhere since this token was minted.
+  if (user.tokenEpoch !== claims.tokenEpoch) {
+    throw unauthorized('This session was signed out.');
+  }
+
+  c.set('userId', claims.userId);
   await next();
 });
