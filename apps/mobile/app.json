@@ -2,7 +2,7 @@
   "expo": {
     "name": "xrend",
     "slug": "xrend",
-    "version": "0.1.0",
+    "version": "0.0.1",
     "scheme": "xrend",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -12,7 +12,12 @@
       "supportsTablet": true,
       "bundleIdentifier": "app.xrend",
       "usesAppleSignIn": true,
-      "associatedDomains": ["webcredentials:xrend.app"]
+      "associatedDomains": [
+        "webcredentials:xrend.app"
+      ],
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "app.xrend",

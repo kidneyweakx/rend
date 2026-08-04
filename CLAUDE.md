@@ -353,6 +353,15 @@ xrend.app/.well-known/*  /ap/*  → Hono
 - **`build/` 沒進 git**，所以 `bun run deploy`（在 `apps/api`）會先建 web 再 `wrangler deploy`。跳過那一步就是部署一個過期的網站，或是直接因為找不到目錄而失敗。
 - 網站是**零 client JS**（`csr = false`）。那四頁是隱私政策、EULA、支援和說明 —— App Review 會開它們，爬蟲也會，內容應該在 HTML 裡而不是在 hydration 之後。
 
+### iOS build（`apps/mobile/eas.json`）
+
+**`eas.json` 有嚴格 schema 驗證，放不了註解。** 連 `"//": "…"` 這種鍵都會被拒（`"cli.//appVersionSource" is not allowed`），所以理由寫在這裡：
+
+- **`appVersionSource: "remote"`** —— build number 由 EAS 管，不放 `app.json`。兩個人同一天出版本不會撞號，被退件之後重建也不用為了加一而 commit。
+- **`ios.config.usesNonExemptEncryption: false`**（在 `app.json`）—— 出口合規。xrend 只用 HTTPS/TLS 和平台自己的 passkey、鑰匙圈加密，全部豁免。不設的話每一次 TestFlight 上傳都會問同一個問題。
+- **`ios/` 是 gitignore 的，EAS 會自己跑 `expo prebuild`。** 所以本機那份 native 專案再舊都不影響 EAS build —— 它只影響 `bun run ios`。`usesAppleSignIn` 和 `associatedDomains` 是在 EAS 上被 prebuild 讀進去的，capability syncing 也是在那時候把 Sign in with Apple 和 Associated Domains 開到 App ID 上。
+- **`appleTeamId: 538MCM44UX`**（Savori Inc.）—— App ID `app.xrend` 必須在這個 team 底下。
+
 ### AASA / assetlinks（`apps/api/src/routes/well-known.ts`）
 
 由 Worker 自己提供，因為 **Worker 就是那個網域** —— passkey 的 rpID、ActivityPub 的 host、API 是同一個 hostname，沒有另一台 web server 可以放靜態檔。

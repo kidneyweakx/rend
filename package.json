@@ -5,6 +5,9 @@
     "dev": "bun run --filter '*' dev",
     "check-types": "bun run --filter '*' check-types",
     "test": "bun run --filter '*' test",
+    "build:ios:prod": "bun run --cwd apps/mobile build:ios:prod",
+    "build:ios:preview": "bun run --cwd apps/mobile build:ios:preview",
+    "submit:ios": "bun run --cwd apps/mobile submit:ios",
     "format": "prettier --write \"**/*.{ts,tsx,md}\""
   },
   "devDependencies": {
