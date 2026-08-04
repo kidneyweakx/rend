@@ -12,8 +12,11 @@
 // that looks live and is permanently empty. Nothing is registered until we have
 // actually fetched from it and can say what we got.
 
+import { storeFor } from '../storage/store';
 import type {
   FeedMode,
+  PostCategory,
+  SourceRef,
   SourcePostsResponse,
   SourceProbeResponse,
   SourceSummary,
@@ -33,16 +36,17 @@ import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { runSourceNow } from '../fediverse/bootstrap';
+import { operatorSources } from '../fediverse/config';
 import { readSoftware, readSource } from '../fediverse/read';
 import { badRequest, forbidden, notFound } from '../http';
 import { limitFeedReads, limitSourceProbes } from '../middleware/rate-limit';
 import { optionalSession, requireSession } from '../session';
 import { blockedIdsFor } from '../storage/moderation';
-import { getPosts } from '../storage/posts';
-import { readReactionsFor } from '../storage/reactions';
+import { getPostsForViewer } from '../storage/posts';
 import {
   MAX_SUBSCRIPTIONS,
   type StoredSource,
+  countPostsBySource,
   countSubscriptions,
   getSource,
   isSubscribed,
@@ -56,16 +60,39 @@ import { validate } from './validate';
 
 export const sourceRoutes = new Hono<AppBindings>();
 
-function toSummary(stored: StoredSource): SourceSummary {
+function toSummary(stored: StoredSource, postCount: number): SourceSummary {
   return {
     id: stored.id,
     source: stored.ref,
     label: formatSource(stored.ref),
     category: stored.category,
+    preset: false,
     addedAt: stored.addedAt,
+    postCount,
     lastRunAt: stored.lastRunAt,
     lastImported: stored.lastImported,
     lastProblem: stored.lastProblem,
+  };
+}
+
+/**
+ * One of the instance's own sources, as a row.
+ *
+ * Not in the registry, so there is no `addedAt` and no run history to report —
+ * `postCount` is what the row has to say for itself, and it is a real count.
+ */
+function presetSummary(ref: SourceRef, category: PostCategory, postCount: number): SourceSummary {
+  return {
+    id: sourceId(ref),
+    source: ref,
+    label: formatSource(ref),
+    category,
+    preset: true,
+    addedAt: null,
+    postCount,
+    lastRunAt: null,
+    lastImported: null,
+    lastProblem: null,
   };
 }
 
@@ -78,10 +105,43 @@ function refFromParam(raw: string) {
 
 /* ── mine ────────────────────────────────────────────────────────────────── */
 
-sourceRoutes.get('/', requireSession, async (c) => {
-  const sources = await listSubscriptions(c.env.XREND_BUCKET, c.var.userId);
+/**
+ * `GET /v1/sources` — the instance's own sources, then this account's.
+ *
+ * Presets come first and are always present, because the alternative is what
+ * this screen used to be: an empty list and a button saying 「go and pick a
+ * fediverse server」, which asks somebody to already know what the fediverse is
+ * before xrend shows them anything. The sources this instance already reads are
+ * the answer to 「what is this tab」, and choosing your own is the step after.
+ *
+ * Readable as a guest for the same reason — the presets are not personal, and a
+ * sign-in wall in front of them would put the empty screen back.
+ */
+sourceRoutes.get('/', optionalSession, limitFeedReads, async (c) => {
+  const store = storeFor(c.env);
+  const presets = operatorSources(c.env);
+  const mine = c.var.viewerId ? await listSubscriptions(store, c.var.viewerId) : [];
+
+  // Subscriptions win a collision: if somebody subscribed to a source the
+  // operator later added, showing it twice would be worse than either row.
+  const subscribedIds = new Set(mine.map((source) => source.id));
+  const shownPresets = presets.filter((preset) => !subscribedIds.has(sourceId(preset.ref)));
+
+  const counts = await countPostsBySource(store, [
+    ...shownPresets.map((preset) => sourceId(preset.ref)),
+    ...mine.map((source) => source.id),
+  ]);
+
   const body: SubscriptionsResponse = {
-    sources: sources.map(toSummary).sort((a, b) => b.addedAt - a.addedAt),
+    sources: [
+      ...shownPresets
+        .map((preset) => presetSummary(preset.ref, preset.category, counts.get(sourceId(preset.ref)) ?? 0))
+        // Most productive first: a preset row's whole claim is what it brought.
+        .sort((a, b) => b.postCount - a.postCount || a.label.localeCompare(b.label)),
+      ...mine
+        .map((source) => toSummary(source, counts.get(source.id) ?? 0))
+        .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)),
+    ],
     generatedAt: Date.now(),
   };
   return c.json(v.parse(SubscriptionsResponseSchema, body));
@@ -146,11 +206,11 @@ sourceRoutes.post(
   async (c) => {
     const { source, category } = c.req.valid('json');
     const ref = refFromParam(sourceId(source));
-    const bucket = c.env.XREND_BUCKET;
+    const store = storeFor(c.env);
     const id = sourceId(ref);
 
-    if (!(await isSubscribed(bucket, c.var.userId, id))) {
-      const count = await countSubscriptions(bucket, c.var.userId);
+    if (!(await isSubscribed(store, c.var.userId, id))) {
+      const count = await countSubscriptions(store, c.var.userId);
       if (count >= MAX_SUBSCRIPTIONS) {
         throw forbidden(`最多 ${MAX_SUBSCRIPTIONS} 個來源。先移掉一個再加。`);
       }
@@ -161,20 +221,20 @@ sourceRoutes.post(
       throw badRequest(`讀不到這個來源：${read.problem}`);
     }
 
-    const registered = await subscribe(bucket, c.var.userId, ref, category, Date.now());
+    const registered = await subscribe(store, c.var.userId, ref, category, Date.now());
 
     // First round now rather than in up to fifteen minutes. Uses the standing
     // category, not the requested one — if this source was already registered,
     // that declaration is the one its posts are filed under.
     c.executionCtx.waitUntil(runSourceNow(c.env, ref, registered.category));
 
-    return c.json({ source: toSummary(registered) }, 201);
+    return c.json({ source: toSummary(registered, 0) }, 201);
   }
 );
 
 sourceRoutes.delete('/:id', requireSession, async (c) => {
   const id = sourceId(refFromParam(c.req.param('id')));
-  await unsubscribe(c.env.XREND_BUCKET, c.var.userId, id);
+  await unsubscribe(storeFor(c.env), c.var.userId, id);
   return c.body(null, 204);
 });
 
@@ -196,8 +256,9 @@ const SourceFeedQuerySchema = v.object({
  * `SourcePostsResponseSchema`.
  *
  * Readable without a subscription — the id is not a secret and the posts are
- * public — but only for a source somebody has registered, so this cannot be
- * used to make xrend fetch from an arbitrary host.
+ * public — but only for a source this instance either reads itself or somebody
+ * has registered, so this cannot be used to make xrend fetch from an arbitrary
+ * host.
  */
 sourceRoutes.get(
   '/:id/posts',
@@ -205,25 +266,39 @@ sourceRoutes.get(
   limitFeedReads,
   validate('query', SourceFeedQuerySchema),
   async (c) => {
-    const id = sourceId(refFromParam(c.req.param('id')));
-    const bucket = c.env.XREND_BUCKET;
+    const ref = refFromParam(c.req.param('id'));
+    const id = sourceId(ref);
+    const store = storeFor(c.env);
 
-    const stored = await getSource(bucket, id);
-    if (!stored) throw notFound('沒有人訂閱這個來源。');
+    // A preset is readable without being in the registry — it is one of this
+    // instance's own sources, and the 訂閱 tab lists it whether or not anybody
+    // has subscribed to anything. Checked against the configured list rather
+    // than accepted on trust, so this still cannot name an arbitrary host.
+    const preset = operatorSources(c.env).find((source) => sourceId(source.ref) === id);
+    const stored = preset ? null : await getSource(store, id);
+    if (!preset && !stored) throw notFound('沒有人訂閱這個來源。');
+
+    const summary = stored
+      ? toSummary(stored, 0)
+      : presetSummary(ref, preset?.category ?? 'soft_daily', 0);
 
     const { cursor, limit = 20 } = c.req.valid('query');
     const now = Date.now();
     const mode: FeedMode = feedModeAt(new Date(now));
 
     const [window, blockedAuthors] = await Promise.all([
-      listSourcePosts(bucket, id, limit, cursor),
-      blockedIdsFor(bucket, c.var.viewerId),
+      listSourcePosts(store, id, limit, cursor),
+      blockedIdsFor(store, c.var.viewerId),
     ]);
 
-    const posts = (await getPosts(bucket, window.postIds)).filter((post) => {
-      // Hidden posts stay out of every list but 「我的貼文」. The srcposts index
-      // holds them because `putPost` writes the link whatever the post's state
-      // is — which is the point, so restoring one puts it back here too.
+    const page = await getPostsForViewer(store, window.postIds, c.var.viewerId, {
+      publicView: true,
+      includeRaw: c.var.violentMode,
+    });
+    const posts = page.filter(({ post }) => {
+      // Hidden posts stay out of every list but 「我的貼文」. The row keeps its
+      // `source_id` whatever its moderation state is — which is the point, so
+      // restoring one puts it back here too.
       if (post.hiddenAt) return false;
       // 暴力模式 content stays out unless this reader asked for it. Subscribing
       // to a source is not the same as asking to see it uncooled.
@@ -233,15 +308,9 @@ sourceRoutes.get(
       return true;
     });
 
-    const reactions = await readReactionsFor(
-      bucket,
-      posts.map((post) => post.id),
-      c.var.viewerId
-    );
-
     const body: SourcePostsResponse = {
-      source: toSummary(stored),
-      posts: posts.map((post) => toWirePost(post, reactions.get(post.id))),
+      source: summary,
+      posts: posts.map(({ post, reactions }) => toWirePost(post, reactions)),
       nextCursor: window.nextCursor,
       mode,
       generatedAt: now,

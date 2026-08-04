@@ -1,3 +1,4 @@
+import { storeFor } from '../storage/store';
 import type { ViolentModeResponse } from '@repo/core';
 import { ViolentModeInputSchema, ViolentModeResponseSchema } from '@repo/core';
 import { Hono } from 'hono';
@@ -38,15 +39,16 @@ accountRoutes.use('*', requireSession);
 accountRoutes.put('/violent-mode', validate('json', ViolentModeInputSchema), async (c) => {
   const { enabled } = c.req.valid('json');
   const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
 
-  const updated = await setViolentMode(bucket, c.var.userId, enabled);
+  const updated = await setViolentMode(store, c.var.userId, enabled);
   if (!updated) throw notFound('This account no longer exists.');
 
   const body: ViolentModeResponse = {
     enabled,
-    // A real count or an honest null — never an estimate. `null` means the scan
-    // hit its bound, which is a different thing from "there are none yet".
-    rawPosts: enabled ? await countRawPosts(bucket) : null,
+    // A real count or an honest null — never an estimate. D1 returns a count;
+    // null remains in the wire type only for compatibility with older servers.
+    rawPosts: enabled ? await countRawPosts(store) : null,
   };
   return c.json(v.parse(ViolentModeResponseSchema, body));
 });
@@ -62,10 +64,9 @@ accountRoutes.put('/violent-mode', validate('json', ViolentModeInputSchema), asy
  * of the actor cannot be signed after its key is gone, and unsigned it would be
  * dropped by every server that received it.
  *
- * Returns `complete: false` when a scan hit its page bound. The account record
- * is deliberately left in place in that case so the caller can call again and
- * finish the job; reporting 204 over a partial delete would be the one outcome
- * worse than failing.
+ * Indexed cleanup is exhaustive after the D1 migration. `complete` remains in
+ * the response for older clients, but every successful run returns true; the
+ * account row is still deliberately removed last so a failed request can retry.
  */
 accountRoutes.delete('/', async (c) => {
   const userId = c.var.userId;
@@ -75,7 +76,7 @@ accountRoutes.delete('/', async (c) => {
     // Awaited, not `waitUntil`: the key is about to be deleted, so this has to
     // be signed and sent before the deletion runs, not after the response.
     await deliverToFollowers(
-      c.env.XREND_BUCKET,
+      storeFor(c.env),
       config,
       userId,
       deleteActorActivity(config, userId)
@@ -85,6 +86,6 @@ accountRoutes.delete('/', async (c) => {
     });
   }
 
-  const summary = await deleteAccount(c.env.XREND_BUCKET, userId);
+  const summary = await deleteAccount(storeFor(c.env), userId);
   return c.json(summary, summary.complete ? 200 : 202);
 });

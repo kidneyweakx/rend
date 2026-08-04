@@ -1,6 +1,18 @@
 export interface Env {
-  /** The single bucket. Key layout is documented in `storage/keys.ts`. */
+  /**
+   * Post bodies and everything else that is only ever read back whole. Key
+   * layout is documented in `storage/keys.ts`.
+   */
   XREND_BUCKET: R2Bucket;
+
+  /**
+   * The index: everything a request filters, sorts, counts or joins on.
+   *
+   * Split this way because D1 has a hard 10 GB ceiling while the federated
+   * ingest's volume is decided by other people's servers — see
+   * `migrations/0001_posts_and_users.sql` and spec.md §2.1.
+   */
+  XREND_DB: D1Database;
 
   /**
    * Native burst guards. Optional in the runtime type because unit tests and

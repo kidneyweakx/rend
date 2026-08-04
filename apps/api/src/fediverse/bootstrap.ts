@@ -18,6 +18,7 @@
 // warm ones, and always keeps the author's original text and a link to the
 // canonical post. See the notes in ingest.ts — this is other people's writing.
 
+import { storeFor } from '../storage/store';
 import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
 import { formatSource, sourceId } from '@repo/core';
 import type { Env } from '../env';
@@ -25,7 +26,6 @@ import { putPost } from '../storage/posts';
 import { findIngested, markIngested } from '../storage/fediverse';
 import { countSources, dueSources, recordSourceRun } from '../storage/sources';
 import { anyViolentMode } from '../storage/users';
-import { linkTopics } from '../storage/topics';
 import { operatorSources } from './config';
 import { ingestNote } from './ingest';
 import { readSource } from './read';
@@ -35,8 +35,8 @@ import { readSource } from './read';
  *
  * The cron fires every 15 minutes, so twelve here is ~48 sources an hour. Sized
  * against the slowest thing in the loop — a source is one or two HTTP round
- * trips plus up to twenty R2 write pairs — rather than against a subrequest
- * ceiling nobody is near.
+ * trips plus up to twenty archived-body, D1-index and dedupe-marker writes —
+ * rather than against a subrequest ceiling nobody is near.
  */
 const USER_SOURCES_PER_RUN = 12;
 
@@ -53,7 +53,11 @@ export interface IngestSummary {
 interface Job {
   ref: SourceRef;
   category: PostCategory;
-  /** Set for subscribed sources; operator sources are not in the registry. */
+  /**
+   * Set for subscribed sources only — operator sources are not in the registry,
+   * so there is no row to record a run against. It is *not* what tags the post:
+   * that is `sourceId(ref)`, which every source has.
+   */
   registryId: string | null;
   /**
    * Take hot posts too, uncooled and marked `raw`.
@@ -71,6 +75,7 @@ function emptySummary(): IngestSummary {
 
 async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void> {
   const bucket = env.XREND_BUCKET;
+  const store = storeFor(env);
   const label = formatSource(job.ref);
   const count = (reason: string) => {
     summary.skipped[reason] = (summary.skipped[reason] ?? 0) + 1;
@@ -80,7 +85,7 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
   if (!read.ok) {
     summary.failures.push(`${label}: ${read.problem}`);
     if (job.registryId) {
-      await recordSourceRun(bucket, job.registryId, { imported: 0, problem: read.problem }, Date.now());
+      await recordSourceRun(store, job.registryId, { imported: 0, problem: read.problem }, Date.now());
     }
     return;
   }
@@ -105,16 +110,11 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
       continue;
     }
 
-    // `sourceId` on the post is what makes `putPost` write the srcposts link,
-    // so the subscription's own list cannot drift from the feed.
-    const post = { ...result.post, sourceId: job.registryId };
-    await putPost(bucket, post);
-    await linkTopics(bucket, post.id, post.topics, {
-      heat: post.heat.score,
-      category: post.category,
-      createdAt: post.createdAt,
-      raw: post.raw,
-    });
+    // Derived from the ref, not from `registryId`: an operator source is not in
+    // the registry but its posts still have to be listable by source, or the
+    // 訂閱 tab has nothing to show before anyone has subscribed to anything.
+    const post = { ...result.post, sourceId: sourceId(job.ref) };
+    await putPost(store, post);
     if (post.raw) count('raw');
     await markIngested(bucket, note.objectId, post.id, note.url);
     imported += 1;
@@ -126,7 +126,7 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
     // nothing new: the subscription screen can then say 「這次沒有新的」
     // instead of implying a fetch that never happened.
     const problem: SourceProblem | null = imported === 0 && read.sampled === 0 ? 'empty' : null;
-    await recordSourceRun(bucket, job.registryId, { imported, problem }, Date.now());
+    await recordSourceRun(store, job.registryId, { imported, problem }, Date.now());
   }
 }
 
@@ -140,13 +140,14 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
 export async function runIngest(env: Env): Promise<IngestSummary> {
   const summary = emptySummary();
   const bucket = env.XREND_BUCKET;
+  const store = storeFor(env);
 
-  // One `list({ limit: 1 })`, once per round, rather than a scan of every
-  // account — see `anyViolentMode`.
+  // One partial-index lookup per round rather than a scan of every account —
+  // see `anyViolentMode`.
   const [due, registered, allowRaw] = await Promise.all([
-    dueSources(bucket, USER_SOURCES_PER_RUN),
-    countSources(bucket),
-    anyViolentMode(bucket),
+    dueSources(store, USER_SOURCES_PER_RUN),
+    countSources(store),
+    anyViolentMode(store),
   ]);
 
   const jobs: Job[] = operatorSources(env).map((source) => ({
@@ -193,7 +194,7 @@ export async function runSourceNow(
 ): Promise<IngestSummary> {
   const summary = emptySummary();
   summary.sources = 1;
-  const allowRaw = await anyViolentMode(env.XREND_BUCKET);
+  const allowRaw = await anyViolentMode(storeFor(env));
   await runJob(env, { ref, category, registryId: sourceId(ref), allowRaw }, summary);
   return summary;
 }

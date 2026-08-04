@@ -1,54 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- xrend app icon.
-       Built like savori's: dark ground, a cream rounded-square frame with
-       something legible inside, and one big friendly shape in the accent colour
-       breaking out at the bottom left. The two halves are kept apart the same
-       way savori keeps its sun and mountains clear of the smiley — content top
-       right, character bottom left — because the first attempt put a horizon
-       exactly where the capybara sits and it read as a smudge.
-       Colours are the app's own 奶茶 palette (ThemeContext THEMES.milk). -->
-  <defs>
-    <clipPath id="frameInner">
-      <rect x="167" y="151" width="690" height="690" rx="217" ry="217"/>
-    </clipPath>
-  </defs>
-
+  <!-- xrend app icon: the mark from logo.svg on the app's own dark ground.
+       Stem and bowl in the text colour, leg in the accent — the leg is the one
+       stroke that is already its own gesture, so it takes the second colour
+       without the letterform coming apart. An over/under interlock was tried
+       here, the way savori notches its two slabs, and it severs the leg from
+       the bowl: the trick belongs to a mark made of two crossing pieces, not to
+       a letter whose strokes must stay joined.
+       Colours are ThemeContext THEMES.milk: #17120E ground, #F5EDE4 text,
+       #C89F7B accent. -->
   <rect width="1024" height="1024" fill="#17120E"/>
-
-  <g clip-path="url(#frameInner)">
-    <!-- A cloud, top right. ☁️ is the 「飄過」 reaction and the feed tab's own
-         icon — and nothing is softer than a cloud. -->
-    <g fill="#F5EDE4">
-      <circle cx="576" cy="356" r="86"/>
-      <circle cx="680" cy="334" r="112"/>
-      <circle cx="770" cy="384" r="78"/>
-      <rect x="560" y="378" width="252" height="86" rx="43" ry="43"/>
-    </g>
-  </g>
-
-  <!-- The frame, over the contents so they sit inside it. -->
-  <rect x="136" y="120" width="752" height="752" rx="248" ry="248"
-        fill="none" stroke="#F5EDE4" stroke-width="62"/>
-
-  <!-- 水豚, melting out of the corner. Every shape carries a dark keyline — the
-       same trick savori uses to lift its face off whatever it overlaps. -->
-  <g transform="translate(340 686)">
-    <!-- ears first, so the head covers only their lower third -->
-    <circle cx="-166" cy="-222" r="78" fill="#17120E"/>
-    <circle cx="166" cy="-222" r="78" fill="#17120E"/>
-    <circle cx="-166" cy="-222" r="52" fill="#C89F7B"/>
-    <circle cx="166" cy="-222" r="52" fill="#C89F7B"/>
-
-    <!-- head: wider than tall and blunt — a capybara, not a bear -->
-    <rect x="-268" y="-216" width="536" height="444" rx="218" ry="218" fill="#17120E"/>
-    <rect x="-238" y="-186" width="476" height="384" rx="188" ry="188" fill="#C89F7B"/>
-
-    <!-- eyes: content, half shut. Solid capsules so they survive downscaling. -->
-    <rect x="-146" y="-52" width="96" height="36" rx="18" ry="18" fill="#3A2E26"/>
-    <rect x="50" y="-52" width="96" height="36" rx="18" ry="18" fill="#3A2E26"/>
-
-    <!-- muzzle, lighter than the head so it reads as a shape rather than a
-         stain. No nostrils: two dots there turned the whole thing into a pig. -->
-    <rect x="-104" y="56" width="208" height="94" rx="47" ry="47" fill="#E8D2BC"/>
+  <g transform="translate(-13 -18)" fill="none"
+     stroke-width="124" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M350,280 L570,280 A130,130 0 0 1 570,540 L350,540" stroke="#F5EDE4"/>
+    <path d="M350,280 L350,780" stroke="#F5EDE4"/>
+    <path d="M452,540 L700,780" stroke="#C89F7B"/>
   </g>
 </svg>

@@ -1,42 +1,19 @@
-// 訂閱的聯邦來源 — the registry of everywhere xrend is currently reading from
-// on somebody's behalf, and who asked for each one.
+// Subscribed federated sources and the accounts that requested them.
 //
-//   sources/<sourceId>.json       the registration: category, and how the last
-//                                 round went. `lastRunAt` is duplicated into
-//                                 customMetadata so the scheduler can order a
-//                                 whole registry by staleness without opening
-//                                 a single object.
-//   subs/<userId>/<sourceId>      zero-byte. What one account subscribes to.
-//   srcsubs/<sourceId>/<userId>   zero-byte. Who subscribes to one source.
-//   srcposts/<sourceId>/<postId>  zero-byte. What arrived from one source,
-//                                 newest first for free — see keys.ts.
-//
-// Both subscription directions exist because both questions get asked and
-// neither can be answered by scanning the other: the app needs one account's
-// list on every open, and unsubscribing needs to know whether anyone is left
-// before it stops polling a source. A source nobody subscribes to is
-// deregistered — polling somebody else's server forever on behalf of a user who
-// left is rude, and it spends the run budget the remaining sources need.
+// Both sides are queried relationally: the app lists one account's sources,
+// the scheduler orders the whole registry by staleness, and unsubscribe asks
+// whether anybody remains. They therefore live in D1; imported post bodies stay
+// in R2 while `posts.source_id` supplies the per-source post index.
 
 import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
 import { formatSource, isPostCategory, parseSourceId, sourceId } from '@repo/core';
-import { sourcePostPrefix } from './keys';
-
-const SOURCES_PREFIX = 'sources/';
-const SUBS_PREFIX = 'subs/';
-const SOURCE_SUBS_PREFIX = 'srcsubs/';
+import { listSourcePostIds } from './posts';
+import type { Store } from './store';
 
 export interface StoredSource {
   id: string;
   ref: SourceRef;
-  /**
-   * Which xrend category this source's posts land in.
-   *
-   * Declared once, by whoever registered the source. Later subscribers adopt it
-   * rather than setting their own: the posts are shared, so two categories for
-   * one source would mean the same post filed two ways depending on who looked.
-   * Never inferred from content — the same rule the operator's sources follow.
-   */
+  /** First registration declares the shared category for every subscriber. */
   category: PostCategory;
   addedAt: number;
   lastRunAt: number | null;
@@ -44,192 +21,162 @@ export interface StoredSource {
   lastProblem: SourceProblem | null;
 }
 
-function sourceKey(id: string): string {
-  return `${SOURCES_PREFIX}${id}.json`;
+interface SourceRow {
+  id: string;
+  category: string;
+  added_at: number;
+  last_run_at: number | null;
+  last_imported: number | null;
+  last_problem: SourceProblem | null;
 }
 
-function subKey(userId: string, id: string): string {
-  return `${SUBS_PREFIX}${userId}/${id}`;
-}
-
-export function subPrefix(userId: string): string {
-  return `${SUBS_PREFIX}${userId}/`;
-}
-
-function sourceSubKey(id: string, userId: string): string {
-  return `${SOURCE_SUBS_PREFIX}${id}/${userId}`;
-}
-
-function sourceSubPrefix(id: string): string {
-  return `${SOURCE_SUBS_PREFIX}${id}/`;
-}
-
-/**
- * Recover the source id from a `subs/<userId>/<sourceId>` key.
- *
- * Split on the *first* slash after the prefix: a user id is `u_<uuid>` and
- * provably has none, while a source id can contain anything `encodeURIComponent`
- * leaves alone. Counting from the left is the boundary that is guaranteed —
- * the mirror image of `parseAuthorLinkKey`, which counts from the right for the
- * same kind of reason.
- */
-function sourceIdFromSubKey(key: string): string | null {
-  if (!key.startsWith(SUBS_PREFIX)) return null;
-  const rest = key.slice(SUBS_PREFIX.length);
-  const slash = rest.indexOf('/');
-  if (slash <= 0 || slash === rest.length - 1) return null;
-  return rest.slice(slash + 1);
-}
-
-function hydrate(raw: unknown, id: string): StoredSource | null {
-  const stored = raw as Partial<StoredSource>;
-  const ref = parseSourceId(id);
-  if (!ref) return null;
-  if (!isPostCategory(stored.category)) return null;
+function fromRow(row: SourceRow): StoredSource | null {
+  const ref = parseSourceId(row.id);
+  if (!ref || !isPostCategory(row.category)) return null;
   return {
-    id,
+    id: row.id,
     ref,
-    category: stored.category,
-    addedAt: typeof stored.addedAt === 'number' ? stored.addedAt : 0,
-    lastRunAt: typeof stored.lastRunAt === 'number' ? stored.lastRunAt : null,
-    lastImported: typeof stored.lastImported === 'number' ? stored.lastImported : null,
-    lastProblem: (stored.lastProblem as SourceProblem | undefined) ?? null,
+    category: row.category,
+    addedAt: row.added_at,
+    lastRunAt: row.last_run_at,
+    lastImported: row.last_imported,
+    lastProblem: row.last_problem,
   };
 }
 
-function toMeta(source: StoredSource): Record<string, string> {
-  // `r` is what the scheduler sorts on. Kept in metadata so ordering a whole
-  // registry by staleness costs one `list()` instead of one GET per source.
-  return { r: String(source.lastRunAt ?? 0), c: source.category };
-}
+const SOURCE_COLUMNS =
+  'id, category, added_at, last_run_at, last_imported, last_problem';
 
-async function putSource(bucket: R2Bucket, source: StoredSource): Promise<void> {
-  await bucket.put(sourceKey(source.id), JSON.stringify(source), {
-    httpMetadata: { contentType: 'application/json' },
-    customMetadata: toMeta(source),
-  });
-}
-
-export async function getSource(bucket: R2Bucket, id: string): Promise<StoredSource | null> {
-  const object = await bucket.get(sourceKey(id));
-  if (!object) return null;
-  return hydrate(await object.json(), id);
+export async function getSource(store: Store, id: string): Promise<StoredSource | null> {
+  const row = await store.db
+    .prepare(`SELECT ${SOURCE_COLUMNS} FROM sources WHERE id = ?`)
+    .bind(id)
+    .first<SourceRow>();
+  return row ? fromRow(row) : null;
 }
 
 /**
- * Register a source if it is new, and return the standing registration either
- * way.
- *
- * First writer declares the category. A second subscriber adopting it rather
- * than overwriting is what keeps one source from being two categories at once —
- * the caller is expected to show the adopted category rather than the one it
- * asked for.
+ * Register once. `DO NOTHING` is the concurrency boundary: whichever insert
+ * commits first declares the category, and every later subscriber reads that
+ * standing row instead of overwriting it.
  */
 export async function registerSource(
-  bucket: R2Bucket,
+  store: Store,
   ref: SourceRef,
   category: PostCategory,
   now: number
 ): Promise<StoredSource> {
   const id = sourceId(ref);
-  const existing = await getSource(bucket, id);
-  if (existing) return existing;
+  await store.db
+    .prepare(
+      `INSERT INTO sources
+         (id, category, added_at, last_run_at, last_imported, last_problem)
+       VALUES (?, ?, ?, NULL, NULL, NULL)
+       ON CONFLICT (id) DO NOTHING`
+    )
+    .bind(id, category, now)
+    .run();
 
-  const created: StoredSource = {
-    id,
-    ref,
-    category,
-    addedAt: now,
-    lastRunAt: null,
-    lastImported: null,
-    lastProblem: null,
-  };
-  await putSource(bucket, created);
-  return created;
+  const standing = await getSource(store, id);
+  if (!standing) throw new Error(`Source registration disappeared: ${id}`);
+  return standing;
 }
 
-/** Record how a round went, so the UI can say 「上次抓到 3 則」 or why not. */
+/** Record exactly how the last fetch went for UI and scheduling. */
 export async function recordSourceRun(
-  bucket: R2Bucket,
+  store: Store,
   id: string,
   result: { imported: number; problem: SourceProblem | null },
   now: number
 ): Promise<void> {
-  const existing = await getSource(bucket, id);
-  if (!existing) return;
-  await putSource(bucket, {
-    ...existing,
-    lastRunAt: now,
-    lastImported: result.imported,
-    lastProblem: result.problem,
-  });
+  await store.db
+    .prepare(
+      `UPDATE sources
+       SET last_run_at = ?, last_imported = ?, last_problem = ?
+       WHERE id = ?`
+    )
+    .bind(now, result.imported, result.problem, id)
+    .run();
 }
 
 export async function subscribe(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   ref: SourceRef,
   category: PostCategory,
   now: number
 ): Promise<StoredSource> {
-  const source = await registerSource(bucket, ref, category, now);
-  await Promise.all([
-    bucket.put(subKey(userId, source.id), ''),
-    bucket.put(sourceSubKey(source.id, userId), ''),
-  ]);
+  const source = await registerSource(store, ref, category, now);
+  await store.db
+    .prepare(
+      `INSERT INTO source_subscriptions (user_id, source_id)
+       VALUES (?, ?)
+       ON CONFLICT (user_id, source_id) DO NOTHING`
+    )
+    .bind(userId, source.id)
+    .run();
   return source;
 }
 
-/**
- * Drop one account's subscription, and stop polling the source if that was the
- * last one.
- *
- * The registry entry goes but `srcposts/` does not: those posts are already in
- * the feed and in other people's topic pages, and orphaning the index would
- * make them unreachable by source while leaving them everywhere else.
- */
-export async function unsubscribe(bucket: R2Bucket, userId: string, id: string): Promise<void> {
-  await Promise.all([bucket.delete(subKey(userId, id)), bucket.delete(sourceSubKey(id, userId))]);
-
-  const remaining = await bucket.list({ prefix: sourceSubPrefix(id), limit: 1 });
-  if (remaining.objects.length === 0) await bucket.delete(sourceKey(id));
+/** Drop the registry row too when this was its final subscriber. */
+export async function unsubscribe(store: Store, userId: string, id: string): Promise<void> {
+  await store.db.batch([
+    store.db
+      .prepare('DELETE FROM source_subscriptions WHERE user_id = ? AND source_id = ?')
+      .bind(userId, id),
+    store.db
+      .prepare(
+        `DELETE FROM sources
+         WHERE id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM source_subscriptions WHERE source_id = ?
+           )`
+      )
+      .bind(id, id),
+  ]);
 }
 
 /** Everything one account subscribes to. Bounded by {@link MAX_SUBSCRIPTIONS}. */
-export async function listSubscriptions(
-  bucket: R2Bucket,
-  userId: string
-): Promise<StoredSource[]> {
-  const listed = await bucket.list({ prefix: subPrefix(userId), limit: MAX_SUBSCRIPTIONS });
-  const ids = listed.objects.flatMap((object) => {
-    const id = sourceIdFromSubKey(object.key);
-    return id ? [id] : [];
+export async function listSubscriptions(store: Store, userId: string): Promise<StoredSource[]> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT ${SOURCE_COLUMNS.split(', ').map((column) => `s.${column}`).join(', ')}
+       FROM source_subscriptions ss
+       JOIN sources s ON s.id = ss.source_id
+       WHERE ss.user_id = ?
+       ORDER BY s.added_at DESC, s.id
+       LIMIT ?`
+    )
+    .bind(userId, MAX_SUBSCRIPTIONS)
+    .all<SourceRow>();
+  return results.flatMap((row) => {
+    const source = fromRow(row);
+    return source ? [source] : [];
   });
-
-  const sources = await Promise.all(ids.map((id) => getSource(bucket, id)));
-  return sources.filter((source): source is StoredSource => source !== null);
 }
 
-export async function isSubscribed(
-  bucket: R2Bucket,
-  userId: string,
-  id: string
-): Promise<boolean> {
-  return (await bucket.head(subKey(userId, id))) !== null;
+export async function isSubscribed(store: Store, userId: string, id: string): Promise<boolean> {
+  const row = await store.db
+    .prepare(
+      `SELECT 1 AS found FROM source_subscriptions
+       WHERE user_id = ? AND source_id = ?`
+    )
+    .bind(userId, id)
+    .first<{ found: number }>();
+  return row !== null;
 }
 
-export async function countSubscriptions(bucket: R2Bucket, userId: string): Promise<number> {
-  const listed = await bucket.list({ prefix: subPrefix(userId), limit: MAX_SUBSCRIPTIONS + 1 });
-  return listed.objects.length;
+export async function countSubscriptions(store: Store, userId: string): Promise<number> {
+  const row = await store.db
+    .prepare('SELECT COUNT(*) AS n FROM source_subscriptions WHERE user_id = ?')
+    .bind(userId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
- * How many sources one account may subscribe to.
- *
- * A ceiling rather than a business rule: every subscription is a recurring
- * request to somebody else's server, made in xrend's name and paid for out of
- * one shared cron budget. Someone who adds two hundred is not reading two
- * hundred, they are just making everyone else's sources wait longer.
+ * A ceiling rather than a business rule: every source spends shared cron and
+ * outbound-request budget, even when the person who added it is not online.
  */
 export const MAX_SUBSCRIPTIONS = 50;
 
@@ -237,55 +184,28 @@ export interface ScheduledSource extends StoredSource {
   label: string;
 }
 
-/**
- * The registered sources most overdue for a round, oldest run first.
- *
- * Ordering happens on `list()` metadata, so picking twelve sources out of a
- * registry of hundreds costs one call and no reads. Sources that have never run
- * sort first — a subscription that has not fetched anything yet is the one the
- * person who just added it is staring at.
- */
-export async function dueSources(bucket: R2Bucket, wanted: number): Promise<ScheduledSource[]> {
-  const entries: { id: string; lastRunAt: number }[] = [];
-  let cursor: string | undefined;
+/** Registered sources most overdue for a run; never-run entries come first. */
+export async function dueSources(store: Store, wanted: number): Promise<ScheduledSource[]> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT ${SOURCE_COLUMNS}
+       FROM sources
+       ORDER BY COALESCE(last_run_at, 0), id
+       LIMIT ?`
+    )
+    .bind(wanted)
+    .all<SourceRow>();
 
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: SOURCES_PREFIX,
-      limit: 1000,
-      cursor,
-      include: ['customMetadata'],
-    });
-    for (const object of listed.objects) {
-      if (!object.key.endsWith('.json')) continue;
-      const id = object.key.slice(SOURCES_PREFIX.length, -'.json'.length);
-      const lastRunAt = Number.parseInt(object.customMetadata?.r ?? '0', 10);
-      entries.push({ id, lastRunAt: Number.isFinite(lastRunAt) ? lastRunAt : 0 });
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-
-  entries.sort((a, b) => a.lastRunAt - b.lastRunAt);
-
-  const due = await Promise.all(
-    entries.slice(0, wanted).map(async (entry) => {
-      const source = await getSource(bucket, entry.id);
-      return source ? { ...source, label: formatSource(source.ref) } : null;
-    })
-  );
-  return due.filter((source): source is ScheduledSource => source !== null);
+  return results.flatMap((row) => {
+    const source = fromRow(row);
+    return source ? [{ ...source, label: formatSource(source.ref) }] : [];
+  });
 }
 
-/** How many sources are registered in total, for honest 「還有 N 個排隊」 copy. */
-export async function countSources(bucket: R2Bucket): Promise<number> {
-  let total = 0;
-  let cursor: string | undefined;
-  do {
-    const listed: R2Objects = await bucket.list({ prefix: SOURCES_PREFIX, limit: 1000, cursor });
-    total += listed.objects.length;
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-  return total;
+/** Total registrations, used for honest scheduler backlog copy. */
+export async function countSources(store: Store): Promise<number> {
+  const row = await store.db.prepare('SELECT COUNT(*) AS n FROM sources').first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 export interface SourcePostWindow {
@@ -293,58 +213,60 @@ export interface SourcePostWindow {
   nextCursor: string | null;
 }
 
-/**
- * One source's posts, newest first.
- *
- * A single `list` per page with the prefix doing the filtering, same as
- * 「我的貼文」— so this never has to admit it only looked at part of the
- * archive. That matters more here than it looks: this list is the whole point
- * of subscribing, and 「只找了最近 N 則」 would be a strange thing to say about
- * a feed someone asked for by name.
- */
+/** One source's imported posts, newest first. */
 export async function listSourcePosts(
-  bucket: R2Bucket,
+  store: Store,
   id: string,
   wanted: number,
   cursor?: string
 ): Promise<SourcePostWindow> {
-  const listed: R2Objects = await bucket.list({
-    prefix: sourcePostPrefix(id),
-    limit: Math.min(1000, Math.max(1, wanted)),
-    cursor,
-  });
-
-  const prefixLength = sourcePostPrefix(id).length;
-  const postIds = listed.objects.flatMap((object) => {
-    const postId = object.key.slice(prefixLength);
-    return postId ? [postId] : [];
-  });
-
-  return { postIds, nextCursor: listed.truncated ? listed.cursor : null };
+  return listSourcePostIds(store, id, wanted, cursor);
 }
 
 /**
- * Drop every subscription one account holds. For account deletion.
+ * How many posts each of these sources has brought in.
  *
- * Goes through `unsubscribe` rather than a bulk delete so that a source this
- * account was the last subscriber to stops being polled, instead of becoming a
- * registration nobody can see and nobody can remove — xrend would keep
- * requesting somebody else's server forever on behalf of a person who left.
+ * One query for the whole list rather than one per source, and exact rather
+ * than estimated — `posts_source` indexes exactly this. Hidden and uncooled
+ * posts are excluded because the count sits next to a row you can tap, and it
+ * should match what tapping it shows.
  *
- * Reports truncation for the same reason every other scan in the deletion path
- * does: an account record that outlives its satellite data is retryable, and
- * one that is deleted with subscriptions still live is not.
+ * A source with no posts is absent from the map, so callers default to 0 —
+ * which is a true count, not a missing one.
  */
-export async function forgetSubscriptions(
-  bucket: R2Bucket,
-  userId: string
-): Promise<{ count: number; truncated: boolean }> {
-  const listed = await bucket.list({ prefix: subPrefix(userId), limit: 1000 });
-  const ids = listed.objects.flatMap((object) => {
-    const id = sourceIdFromSubKey(object.key);
-    return id ? [id] : [];
-  });
+export async function countPostsBySource(
+  store: Store,
+  ids: readonly string[]
+): Promise<Map<string, number>> {
+  if (ids.length === 0) return new Map();
 
-  for (const id of ids) await unsubscribe(bucket, userId, id);
-  return { count: ids.length, truncated: listed.truncated };
+  const placeholders = ids.map(() => '?').join(', ');
+  const { results } = await store.db
+    .prepare(
+      `SELECT source_id, COUNT(*) AS n FROM posts
+       WHERE source_id IN (${placeholders}) AND hidden_at IS NULL AND raw = 0
+       GROUP BY source_id`
+    )
+    .bind(...ids)
+    .all<{ source_id: string; n: number }>();
+
+  return new Map(results.map((row) => [row.source_id, row.n]));
+}
+
+/**
+ * Drop every subscription for account deletion, then remove registrations
+ * nobody holds. D1 has no scan page to truncate.
+ */
+export async function forgetSubscriptions(store: Store, userId: string): Promise<number> {
+  const count = await countSubscriptions(store, userId);
+  await store.db.batch([
+    store.db.prepare('DELETE FROM source_subscriptions WHERE user_id = ?').bind(userId),
+    store.db.prepare(
+      `DELETE FROM sources
+       WHERE NOT EXISTS (
+         SELECT 1 FROM source_subscriptions ss WHERE ss.source_id = sources.id
+       )`
+    ),
+  ]);
+  return count;
 }

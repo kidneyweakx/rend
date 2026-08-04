@@ -34,6 +34,7 @@ import {
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { AppBindings, Env } from '../env';
+import { storeFor, type Store } from '../storage/store';
 import { ApiError, badRequest, notFound } from '../http';
 import {
   authorizeUrl,
@@ -88,11 +89,11 @@ function failure(reason: LinkFailure): ApiError {
  * instance's admin panel with copies of us.
  */
 async function appFor(
-  bucket: R2Bucket,
+  store: Store,
   host: string,
   uri: string
 ): Promise<RegisteredApp | LinkFailure> {
-  const existing = await getApp(bucket, host);
+  const existing = await getApp(store, host);
   // Re-registered if the redirect URI has moved, because the old client is
   // bound to the old one and would reject every callback.
   if (existing && existing.redirectUri === uri) return existing;
@@ -100,7 +101,7 @@ async function appFor(
   const registered = await registerApp(host, uri);
   if (!registered.ok) return registered.reason;
 
-  await putApp(bucket, host, registered.value);
+  await putApp(store, host, registered.value);
   return registered.value;
 }
 
@@ -109,7 +110,7 @@ linkRoutes.use('*', requireSession);
 linkRoutes.get('/', async (c) => {
   if (!redirectUri(c.env)) throw off();
 
-  const links = await listLinks(c.env.XREND_BUCKET, c.var.userId);
+  const links = await listLinks(storeFor(c.env), c.var.userId);
   const body: LinkedAccountsResponse = {
     accounts: links.map(toWireLink).sort((a, b) => b.linkedAt - a.linkedAt),
     generatedAt: Date.now(),
@@ -128,10 +129,11 @@ linkRoutes.post(
     const host = normalizeHost(c.req.valid('json').host);
     if (!isHost(host)) throw badRequest('Not a usable host.');
 
-    const app = await appFor(c.env.XREND_BUCKET, host, uri);
+    const store = storeFor(c.env);
+    const app = await appFor(store, host, uri);
     if (typeof app === 'string') throw failure(app);
 
-    const state = await createState(c.env.XREND_BUCKET, c.var.userId, host, Date.now());
+    const state = await createState(store, c.var.userId, host, Date.now());
     const body: StartLinkResponse = { authorizeUrl: authorizeUrl(host, app, state), state, host };
     return c.json(v.parse(StartLinkResponseSchema, body));
   }
@@ -146,16 +148,16 @@ linkRoutes.post(
     if (!uri) throw off();
 
     const { code, state } = c.req.valid('json');
-    const bucket = c.env.XREND_BUCKET;
+    const store = storeFor(c.env);
 
     // Burned whatever happens, and it carries the host and the account — so the
     // callback is bound to the request that started it, and a caller cannot
     // name a different host or finish somebody else's authorization.
-    const pending = await consumeState(bucket, state, Date.now());
+    const pending = await consumeState(store, state, Date.now());
     if (!pending) throw failure('expired');
     if (pending.userId !== c.var.userId) throw failure('rejected');
 
-    const app = await getApp(bucket, pending.host);
+    const app = await getApp(store, pending.host);
     if (!app) throw failure('expired');
 
     const token = await exchangeCode(pending.host, app, code);
@@ -173,7 +175,7 @@ linkRoutes.post(
       accessToken: token.value,
       linkedAt: Date.now(),
     };
-    await putLink(bucket, c.var.userId, link);
+    await putLink(store, c.var.userId, link);
 
     return c.json({ account: v.parse(LinkedAccountSchema, toWireLink(link)) }, 201);
   }
@@ -187,6 +189,6 @@ linkRoutes.delete('/:host', async (c) => {
 
   // Deleted, not deactivated. A stored token nobody can see and nobody can
   // revoke is worse than not having the feature.
-  await deleteLink(c.env.XREND_BUCKET, c.var.userId, host);
+  await deleteLink(storeFor(c.env), c.var.userId, host);
   return c.body(null, 204);
 });

@@ -112,10 +112,33 @@ directoryRoutes.get(
     try {
       response = await fetch(url, {
         headers: { accept: 'application/json', 'user-agent': 'xrend/0.1 (+server directory)' },
+        // A redirect off the endpoint we asked for is not an answer to the
+        // question we asked. FediDB does bounce some requests to its own API
+        // root, and following that would hand us their homepage's HTML to fail
+        // to parse — which reads as "the directory is broken" rather than as
+        // what it is.
+        redirect: 'manual',
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
     } catch {
       throw new ApiError(502, 'directory_unavailable', '連不上站台目錄，等一下再試。');
+    }
+
+    // Its own error, because it is its own situation: the directory is up, it
+    // simply will not filter by this. Reporting it as "the directory is down"
+    // sends somebody off to check their connection over a working service.
+    //
+    // 422 is what FediDB answers for a `software` slug it does not accept —
+    // `misskey` and `peertube` among them, consistently, and not because of
+    // rate limiting. The status depends on the request headers: the same URL
+    // under curl's default `Accept` answers 302 instead, which is why a
+    // redirect counts as the same thing here. (`response.type` is not part of
+    // it: workerd only ever reports `default` or `error`, so an opaque-redirect
+    // check would be a comparison that can never be true.)
+    const unsupportedFilter =
+      response.status === 422 || (response.status >= 300 && response.status < 400);
+    if (unsupportedFilter && software) {
+      throw new ApiError(502, 'directory_filter', '站台目錄不支援這個篩選。');
     }
 
     if (!response.ok) {

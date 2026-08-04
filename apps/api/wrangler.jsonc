@@ -51,6 +51,21 @@
     }
   ],
 
+  // The index. Everything a request filters, sorts, counts or joins on lives
+  // here; R2 keeps the post bodies. Schema and the reasoning: migrations/.
+  //
+  // Apply with `wrangler d1 migrations apply xrend` (add `--remote` for prod).
+  // `wrangler dev` creates a local copy automatically, so `bun run seed` needs
+  // no extra setup.
+  "d1_databases": [
+    {
+      "binding": "XREND_DB",
+      "database_name": "xrend",
+      "database_id": "31d6007e-0584-4e45-816c-cf9869c9e0a8",
+      "migrations_dir": "migrations"
+    }
+  ],
+
   // Workers only offers 10- or 60-second periods. These are deliberately
   // per-minute burst brakes, not pretend hourly quotas the binding cannot
   // enforce. Separate namespaces keep one kind of action from spending the

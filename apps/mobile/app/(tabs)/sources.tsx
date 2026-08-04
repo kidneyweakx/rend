@@ -23,8 +23,10 @@ const REFRESH_COOLDOWN_MS = 30_000;
  * inside a source's list too — otherwise 「我只是在看訂閱」 would be the hole
  * in the one rule the whole app is built around.
  *
- * The directory is one tap away and leads the empty state, because "which
- * server?" is the question nobody arrives with an answer to.
+ * The instance's own sources lead the screen and are always there. Opening onto
+ * an empty list under a 「pick a fediverse server」 button asked people to
+ * already know what the fediverse is before xrend showed them anything —
+ * choosing your own is the step after seeing what a source is.
  */
 export default function SourcesScreen() {
   const t = useT();
@@ -42,7 +44,8 @@ export default function SourcesScreen() {
 
   const load = useCallback(
     (force: boolean) => {
-      if (!session) return;
+      // No session check: the presets are readable as a guest, and skipping the
+      // load for one would leave them on the loading line forever.
       if (!force && Date.now() - lastLoadedAt.current < REFRESH_COOLDOWN_MS) return;
 
       inFlight.current?.abort();
@@ -64,7 +67,7 @@ export default function SourcesScreen() {
           setError(caught instanceof ApiError ? caught.code : 'unknown');
         });
     },
-    [session]
+    []
   );
 
   useFocusEffect(
@@ -73,6 +76,12 @@ export default function SourcesScreen() {
       return () => inFlight.current?.abort();
     }, [load])
   );
+
+  // Two sections, one list from the server. Split here rather than asking for
+  // two arrays: `preset` is on the row anyway, because the detail screen needs
+  // to know whether there is anything to unsubscribe from.
+  const presets = sources?.filter((source) => source.preset) ?? [];
+  const mine = sources?.filter((source) => !source.preset) ?? [];
 
   const remove = useCallback(async (source: SourceSummary) => {
     // Optimistic: unsubscribing is reversible and the row disappearing on tap
@@ -100,29 +109,7 @@ export default function SourcesScreen() {
           styles.content,
           { paddingBottom: tabBarBottomPad(insets) + Spacing.xxl },
         ]}>
-        <View style={styles.actions}>
-          <View style={styles.action}>
-            <ThemedButton
-              label={t('sources.discover')}
-              onPress={() => router.push('/source/discover')}
-              fullWidth
-            />
-          </View>
-          <View style={styles.action}>
-            <ThemedButton
-              variant="secondary"
-              label={t('sources.add')}
-              onPress={() => router.push('/source/add')}
-              fullWidth
-            />
-          </View>
-        </View>
-
-        {!session ? (
-          <ThemedText variant="bodyMedium" tone="secondary">
-            {t('sources.empty.body')}
-          </ThemedText>
-        ) : error ? (
+        {error ? (
           <View style={styles.state}>
             <ThemedText variant="bodyMedium" tone="error">
               {t(`error.${error}`)}
@@ -140,28 +127,76 @@ export default function SourcesScreen() {
           <ThemedText variant="bodyMedium" tone="tertiary">
             {t('common.loading')}
           </ThemedText>
-        ) : sources.length === 0 ? (
-          <View style={styles.state}>
-            <ThemedText variant="headlineMedium">{t('sources.empty.title')}</ThemedText>
-            <ThemedText variant="bodyMedium" tone="secondary">
-              {t('sources.empty.body')}
-            </ThemedText>
-          </View>
         ) : (
-          <View style={styles.list}>
-            <ThemedText variant="captionSmall" tone="tertiary">
-              {t('sources.count', { count: sources.length })}
-            </ThemedText>
-            {sources.map((source) => (
-              <SourceRow
-                key={source.id}
-                source={source}
-                onPress={() => router.push(`/source/${encodeURIComponent(source.id)}`)}
-                onRemove={() => void remove(source)}
-              />
-            ))}
-          </View>
+          <>
+            {/* The instance's own sources, first and always. This screen used
+                to open onto an empty list and a button telling people to go
+                pick a fediverse server, which asks them to already know what
+                the fediverse is. These are what it reads today. */}
+            {presets.length > 0 ? (
+              <View style={styles.list}>
+                <ThemedText variant="titleSmall" tone="secondary">
+                  {t('sources.preset.section')}
+                </ThemedText>
+                <ThemedText variant="captionSmall" tone="tertiary">
+                  {t('sources.preset.help')}
+                </ThemedText>
+                {presets.map((source) => (
+                  <SourceRow
+                    key={source.id}
+                    source={source}
+                    onPress={() => router.push(`/source/${encodeURIComponent(source.id)}`)}
+                    onRemove={() => undefined}
+                  />
+                ))}
+              </View>
+            ) : null}
+
+            {mine.length > 0 ? (
+              <View style={styles.list}>
+                <ThemedText variant="titleSmall" tone="secondary">
+                  {t('sources.mine.section')}
+                </ThemedText>
+                {mine.map((source) => (
+                  <SourceRow
+                    key={source.id}
+                    source={source}
+                    onPress={() => router.push(`/source/${encodeURIComponent(source.id)}`)}
+                    onRemove={() => void remove(source)}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </>
         )}
+
+        {/* Adding your own comes after seeing what is already here — it is the
+            step you take once you know what a source is, not the first thing
+            asked of you. Needs an account; a guest gets sent to sign in by the
+            route guard rather than by a disabled button. */}
+        <View style={styles.addSection}>
+          <ThemedText variant="captionSmall" tone="tertiary">
+            {t('sources.addYourOwn')}
+          </ThemedText>
+          <View style={styles.actions}>
+            <View style={styles.action}>
+              <ThemedButton
+                variant="secondary"
+                label={t('sources.discover')}
+                onPress={() => router.push(session ? '/source/discover' : '/sign-in')}
+                fullWidth
+              />
+            </View>
+            <View style={styles.action}>
+              <ThemedButton
+                variant="secondary"
+                label={t('sources.add')}
+                onPress={() => router.push(session ? '/source/add' : '/sign-in')}
+                fullWidth
+              />
+            </View>
+          </View>
+        </View>
       </ScrollView>
     </View>
   );
@@ -187,4 +222,5 @@ const styles = StyleSheet.create({
   action: { flex: 1 },
   state: { gap: Spacing.sm, alignItems: 'flex-start' },
   list: { gap: Spacing.xs },
+  addSection: { gap: Spacing.xs },
 });

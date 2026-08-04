@@ -77,9 +77,9 @@ export const AppleLoginInputSchema = v.object({
 /**
  * What `DELETE /v1/account` actually removed.
  *
- * `complete: false` means a scan hit its page bound and the account record was
- * deliberately left in place — call again. Reporting success over a partial
- * delete is the one outcome worse than failing outright.
+ * `complete` remains on the wire for compatibility with builds from before the
+ * D1 migration. Indexed cleanup is exhaustive now, so a successful response is
+ * always complete.
  */
 export const AccountDeletionSchema = v.object({
   complete: v.boolean(),
@@ -90,6 +90,8 @@ export const AccountDeletionSchema = v.object({
   topicLinks: v.pipe(v.number(), v.integer(), v.minValue(0)),
   credentials: v.pipe(v.number(), v.integer(), v.minValue(0)),
   followers: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  subscriptions: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  linkedAccounts: v.pipe(v.number(), v.integer(), v.minValue(0)),
 });
 
 export type AccountDeletion = v.InferOutput<typeof AccountDeletionSchema>;

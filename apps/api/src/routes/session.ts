@@ -1,3 +1,4 @@
+import { storeFor } from '../storage/store';
 import { handleFor, type SessionToken } from '@repo/core';
 import { Hono } from 'hono';
 import type { AppBindings } from '../env';
@@ -19,7 +20,7 @@ export const sessionRoutes = new Hono<AppBindings>();
  */
 sessionRoutes.get('/', requireSession, async (c) => {
   const userId = c.var.userId;
-  const user = await getUser(c.env.XREND_BUCKET, userId);
+  const user = await getUser(storeFor(c.env), userId);
   if (!user) throw notFound('This account no longer exists.');
 
   const credentials = await listCredentials(c.env.XREND_BUCKET, userId);
@@ -48,7 +49,7 @@ sessionRoutes.get('/', requireSession, async (c) => {
  * record, and it is reachable with nothing but a valid token.
  */
 sessionRoutes.post('/revoke', limitAuthCeremonies, requireSession, async (c) => {
-  const tokenEpoch = await bumpTokenEpoch(c.env.XREND_BUCKET, c.var.userId);
+  const tokenEpoch = await bumpTokenEpoch(storeFor(c.env), c.var.userId);
   // `requireSession` just read this account, so a null here means it was deleted
   // in between — report that rather than minting a token for nobody.
   if (tokenEpoch === null) throw notFound('This account no longer exists.');

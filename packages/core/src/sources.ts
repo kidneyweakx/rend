@@ -13,7 +13,7 @@
 //          around g0v.social's closed API — its outboxes are public even though
 //          its timeline endpoints are not.
 //
-// A source is identified by a single string so it can be an R2 key segment, a
+// A source is identified by a single string so it can be a D1 primary key, a
 // route parameter, and a stable subscription id without three encodings that
 // can disagree. Everything here is pure: the app validates what someone typed
 // as they type it and the API re-validates on submit with identical results.
@@ -22,6 +22,30 @@ import { checkTopic, normalizeTopic } from './topics';
 
 export const SOURCE_KINDS = ['tag', 'actor'] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
+
+/**
+ * Tags worth trying on a Chinese-language instance.
+ *
+ * Same status as `SUGGESTED_TOPICS`: a starting point, not a ranking. Picking a
+ * server out of a directory of thousands and then being handed an empty text
+ * box is not a step anybody can take — you have to already know what people
+ * over there tag things. These are the ones that were checked for volume on
+ * Taiwanese instances and that clear the cooler's zero-tolerance bar for a tag.
+ *
+ * Deliberately food, cats and daily life. `#台灣` has plenty of volume and is
+ * almost entirely party politics — offering it here would be suggesting the
+ * exact feed xrend exists to not be.
+ */
+export const SUGGESTED_SOURCE_TAGS = [
+  '貓',
+  '美食',
+  '甜點',
+  '料理',
+  '日常',
+  '植物',
+  '咖啡',
+  '宵夜',
+] as const;
 
 export interface TagSource {
   kind: 'tag';

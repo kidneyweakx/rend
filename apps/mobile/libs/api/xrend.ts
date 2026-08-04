@@ -218,10 +218,16 @@ export async function softenDraft(text: string, signal?: AbortSignal): Promise<S
 
 /* ── 聯邦訂閱 ─────────────────────────────────────────────────────────────── */
 
-/** Everywhere this account is reading from. */
+/**
+ * The instance's own sources, then this account's own subscriptions.
+ *
+ * Guest token: the presets are not personal, and requiring an account to see
+ * them would put the empty screen back for exactly the people who have not
+ * chosen anything yet.
+ */
 export async function fetchSubscriptions(signal?: AbortSignal): Promise<SubscriptionsResponse> {
   return apiRequest('/v1/sources', {
-    token: token(),
+    token: guestToken(),
     schema: SubscriptionsResponseSchema,
     signal,
   });

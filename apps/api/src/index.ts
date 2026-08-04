@@ -3,6 +3,8 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { AppBindings, Env } from './env';
 import { runIngest } from './fediverse/bootstrap';
+import { evictColdBodies } from './storage/posts';
+import { storeFor } from './storage/store';
 import { ApiError, errorBody } from './http';
 import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
@@ -70,9 +72,17 @@ export default {
   fetch: app.fetch,
 
   /**
-   * Cron. Pulls a round of public fediverse posts so a new instance has a feed
-   * before it has users, and keeps everyone's subscriptions filled after that.
-   * No-op while `FEDIVERSE_SOURCES` is empty and nobody has subscribed.
+   * Cron. Two jobs, and the second one has to run even when the first does
+   * nothing.
+   *
+   * Pulls a round of public fediverse posts so a new instance has a feed before
+   * it has users, and keeps everyone's subscriptions filled after that. No-op
+   * while `FEDIVERSE_SOURCES` is empty and nobody has subscribed.
+   *
+   * Then drops post bodies that fell outside the hot window. That is what keeps
+   * D1 — which has a ceiling — from growing at a rate other people's servers
+   * decide. It is deliberately not chained onto the ingest: a run where every
+   * source 404s is still a run where yesterday's bodies should be evicted.
    */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
@@ -86,6 +96,12 @@ export default {
             `, skipped ${JSON.stringify(summary.skipped)}` +
             (summary.failures.length ? `, failures: ${summary.failures.join('; ')}` : '')
         );
+      })
+    );
+
+    ctx.waitUntil(
+      evictColdBodies(storeFor(env), Date.now()).then((evicted) => {
+        if (evicted > 0) console.log(`hot window: evicted ${evicted} post ${evicted === 1 ? 'body' : 'bodies'}`);
       })
     );
   },

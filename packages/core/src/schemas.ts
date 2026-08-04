@@ -15,22 +15,6 @@ import { MAX_TOPICS_PER_POST, TOPIC_MAX_LENGTH } from './topics';
 /** Long enough for a thought, short enough that nobody writes a manifesto. */
 export const POST_MAX_LENGTH = 420;
 
-/**
- * How many recent posts a full-text search reads before giving up.
- *
- * R2 has no text index and xrend is not going to pretend it does. Search reads a
- * bounded window of the newest posts and reports exactly how many in `scanned`,
- * with `scanTruncated` set when older posts existed that it never opened. A
- * result set that quietly stopped looking is a lie about what was searched.
- *
- * The number is a subrequest budget, not a guess: matching text needs the post
- * body, so this many R2 GETs happen per query. It fits the Workers paid plan's
- * 1000-subrequest limit with room to spare; on the free plan (50) lower it.
- *
- * Topic search is unaffected — that is one `list()` and is always complete.
- */
-export const SEARCH_SCAN_LIMIT = 150;
-
 export const ReactionKindSchema = v.picklist(REACTION_KINDS);
 export const PostCategorySchema = v.picklist(POST_CATEGORIES);
 
@@ -239,10 +223,8 @@ export const SearchResponseSchema = v.object({
   query: v.string(),
   topics: v.array(TopicSummarySchema),
   posts: v.array(PostSchema),
-  /** How many posts were actually read. */
-  scanned: v.pipe(v.number(), v.integer(), v.minValue(0)),
-  /** True when older posts exist that this search never looked at. */
-  scanTruncated: v.boolean(),
+  /** Oldest post body covered by the bounded D1 search window, or null when empty. */
+  coveredSince: v.nullable(v.pipe(v.number(), v.integer())),
   generatedAt: v.pipe(v.number(), v.integer()),
 });
 
@@ -264,8 +246,14 @@ export const SessionSchema = v.object({
    * never what anyone else sees, and never what may be published: the compose
    * 422 on a hot draft, 宵夜模式 and the 防捲 lock are all untouched by it. See
    * `routes/account.ts`.
+   *
+   * Optional because **this schema is also a storage format**: the app keeps the
+   * session in MMKV and re-parses it on every launch, so a required field added
+   * here rejects every session written by an older build and silently signs
+   * everyone out on upgrade. New fields on `SessionSchema` need a default, the
+   * same way `hydrate()` fills in fields on the API's stored shapes.
    */
-  violentMode: v.boolean(),
+  violentMode: v.optional(v.boolean(), false),
 });
 
 /**
@@ -369,10 +357,37 @@ export const SourceSummarySchema = v.object({
    * two categories at once depending on who is reading.
    */
   category: PostCategorySchema,
-  addedAt: v.pipe(v.number(), v.integer()),
+  /**
+   * Whether this is one of the instance's own sources rather than one somebody
+   * subscribed to.
+   *
+   * Presets are what the 訂閱 tab has on it before anyone has chosen anything —
+   * opening that screen onto an empty list and a 「go pick a fediverse server」
+   * button asks people to already know what the fediverse is. They cannot be
+   * unsubscribed from, because they are not a subscription: they are what this
+   * instance reads, and the operator decides that in `FEDIVERSE_SOURCES`.
+   */
+  preset: v.boolean(),
+  /** `null` for a preset — nobody added it, so there is no date to show. */
+  addedAt: v.nullable(v.pipe(v.number(), v.integer())),
+  /**
+   * Posts attributed to this source. Exact — `posts.source_id` is indexed.
+   *
+   * Deliberately *not* shown next to a preset. Posts imported before sources
+   * were attributed carry no `source_id`, and their source cannot be recovered:
+   * a hashtag timeline returns posts from whatever instance the author is on,
+   * so the host on a post says nothing about which source fetched it. Beside a
+   * long-running preset this number would read as a total and is not one. It is
+   * here because it orders the list — a source that is producing belongs above
+   * one that is not.
+   */
+  postCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
   /**
    * When ingest last completed a round against this source, and what it got.
    * `null` before the first round — the UI says 「還沒抓過」 rather than 0.
+   *
+   * Always `null` for a preset: those are not in the registry, so no run is
+   * recorded against them. `postCount` is what a preset row shows instead.
    */
   lastRunAt: v.nullable(v.pipe(v.number(), v.integer())),
   lastImported: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),

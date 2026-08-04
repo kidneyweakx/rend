@@ -70,6 +70,32 @@ export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler;
 }
 
+/**
+ * The caller's cancellation *and* the timeout, never one instead of the other.
+ *
+ * This used to be `signal ?? AbortSignal.timeout(...)`, which quietly dropped
+ * the timeout for every call that passed a signal — which is every call that
+ * cancels on unmount, i.e. most of them. A request that then stalled rather
+ * than failed never settled, and the screen sat on its loading state forever
+ * with nothing to retry and no error to show. That is exactly what a TestFlight
+ * build pointed at `localhost` does, because iOS stalls a local connection the
+ * app has no permission for instead of refusing it.
+ *
+ * Written by hand rather than with `AbortSignal.any`, which Hermes does not
+ * reliably have.
+ */
+function withTimeout(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  if (!signal) return timeout;
+  if (signal.aborted) return signal;
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', abort, { once: true });
+  return controller.signal;
+}
+
 export async function apiRequest<TSchema extends v.GenericSchema>(
   path: string,
   { method = 'GET', body, token, schema, signal }: RequestOptions<TSchema> = {}
@@ -84,7 +110,7 @@ export async function apiRequest<TSchema extends v.GenericSchema>(
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: withTimeout(signal),
     });
   } catch {
     // DNS failure, timeout, airplane mode — all the same to the user.

@@ -25,10 +25,9 @@ import { clearSession, readSessionSync, requireToken, saveSession } from '../api
 /**
  * Delete the account and everything attached to it. Irreversible.
  *
- * The server bounds each pass so a huge account cannot blow the request budget,
- * and reports `complete: false` when it stopped early. Loop until it is done —
- * a partial delete that the UI reported as finished would be exactly the lie
- * this feature exists to avoid.
+ * Current D1-backed servers delete indexed data exhaustively and return
+ * `complete: true`. The loop remains for compatibility with older deployed
+ * servers that used bounded R2 scans and asked the client to continue.
  */
 export async function deleteAccount(): Promise<AccountDeletion> {
   let last: AccountDeletion | null = null;

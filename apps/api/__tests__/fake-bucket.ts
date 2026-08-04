@@ -46,12 +46,22 @@ export function createFakeBucket(): R2Bucket & { size: () => number } {
 
     async list(options?: R2ListOptions) {
       const prefix = options?.prefix ?? '';
+      const after = options?.cursor;
       const matched = [...objects.entries()]
         .filter(([key]) => key.startsWith(prefix))
+        .filter(([key]) => !after || key > after)
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([key, object]) => ({ key, customMetadata: object.customMetadata }));
+      const limit = Math.min(1000, Math.max(1, options?.limit ?? 1000));
+      const page = matched.slice(0, limit);
+      const truncated = matched.length > page.length;
 
-      return { objects: matched, truncated: false as const, delimitedPrefixes: [] };
+      return {
+        objects: page,
+        truncated,
+        cursor: truncated ? page.at(-1)?.key : undefined,
+        delimitedPrefixes: [],
+      };
     },
 
     size: () => objects.size,

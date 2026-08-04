@@ -17,11 +17,11 @@
       ],
       "config": {
         "usesNonExemptEncryption": false
-      }
+      },
+      "appleTeamId": "538MCM44UX"
     },
     "android": {
       "package": "app.xrend",
-      "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
         "backgroundColor": "#F4EDE4",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -53,6 +53,12 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "7f343f61-cafa-437e-95e3-ac4ea9b712ad"
+      }
     }
   }
 }

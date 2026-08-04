@@ -2,7 +2,7 @@
 
 Threads 的反面。一個「反炎上」的社群：沒有讚、沒有轉發、沒有排行榜，貼文送出前會先被降溫，晚上 11 點之後只准聊食物，滑太久會出現水豚叫你去喝水。
 
-Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun workspaces，沒有 build orchestrator。
+Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun workspaces，沒有 build orchestrator。
 
 ## Agent operations (read first, every session)
 
@@ -17,7 +17,8 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 | Path | Purpose |
 |------|---------|
 | `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
-| `apps/api/` | Cloudflare Worker：Hono + valibot + R2。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
+| `apps/api/migrations/` | D1 schema。**唯一的 source of truth** —— 測試用的 `__tests__/fake-d1.ts` 直接讀這裡的 `.sql` 跑進 `bun:sqlite`，所以 schema 跟程式漂開會直接紅 |
 | `apps/mobile/` | Expo Router App |
 | `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
 | `apps/mobile/context/ThemeContext.tsx` | 顏色的唯一來源 |
@@ -27,6 +28,38 @@ Expo Router 手機 App + Hono/R2 API + 一個共用的 domain package。bun work
 | `apps/mobile/libs/api/` | 唯一會發 request 的地方 |
 | `apps/web/` | SvelteKit，`adapter-static`、全預先渲染、**零 client JS**。落地頁、隱私政策、支援、使用條款。由 `apps/api` 那個 Worker 當靜態資源提供，不是獨立部署 —— 見下面〈網站與 Worker 共用一個網域〉 |
 | `tsconfig.base.json` | 根目錄唯一一份 tsc 設定，core 和 api 用相對路徑 extends |
+
+## 儲存分層：D1 是索引，R2 是內容
+
+> **會被查詢、計數、排序、過濾的東西進 D1。只會被整份讀出來的內文留在 R2。**
+
+會跨 D1／R2 或操作索引的存取函式收 `Store`（`src/storage/store.ts`）；只讀 exact-key
+物件的 credential／challenge 函式仍收 bucket。路由裡用 `storeFor(c.env)`。
+
+- **`posts.text` / `posts.original_text` 是有界快取，不是真相。** R2 的
+  `posts/<id>.json` 才是永久檔案。cron 每 15 分鐘跑 `evictColdBodies()`，兩道閘
+  取先到者：`TEXT_WINDOW_DAYS`（180 天）和 `TEXT_WINDOW_ROWS`（40 萬列）。
+  **行數那道是給聯邦 ingest 用的** —— 它的量由別人的伺服器決定，而 D1 有 10 GB 上限。
+- **驅逐只清內文欄位，永遠不刪列。** 那一列就是索引，刪掉等於把貼文下架而不是歸檔。
+- **熱路徑（feed）必須是零次 R2 讀取。**「D1 查完再去 R2 撈 20 次」不算修好 ——
+  那只是把 Class A 換成 Class B，一樣隨讀取線性成長。`__tests__/storage-split.test.ts`
+  用一個會計數的 bucket 把這條釘死。
+- **建立時最後寫索引，刪除時最先刪索引。** `putPost` 先 R2 後 D1，`deletePost` 反過來。
+  中途死掉留下的是看不見的 R2 孤兒（無害、可掃回），不是「有索引沒內文」的空白貼文。
+- **只有 `text` / `original_text` 會從 R2 讀回來。** 其它欄位一律來自那一列 ——
+  所以隱藏／還原是一句 `UPDATE`，不會重寫封存的內文。
+- **不要再手工做索引。** `authors/`、`srcposts/`、`users/`、`fediverse/usernames/`、
+  `reactions/`、`blocks/`、`topics/`、`reports/`、sources/subscriptions、followers、
+  linked accounts/OAuth 都已經變成欄位或資料表了。要按什麼查就加 index，
+  不要再寫一種 key layout 讓每條寫入路徑記得同步。
+- **反應數字是 aggregate 出來的，沒有計數器欄位。** 跟頁面查詢同一句 SQL
+  （`REACTION_AGGREGATE`），所以沒有快取可以跟它宣稱描述的那些反應漂開。
+  真的需要更快，那就做「在同一個交易裡維護的計數器」—— **不要**做放在旁邊的快取，
+  會漂移的計數就是 rule 8 說的那種假數字。
+- **封鎖在 D1 查詢裡，不在 ranker 裡。** 主 feed／搜尋的候選查詢先排除一次，
+  `getPostsForViewer(..., { publicView: true })` 在回傳 body 與反應的同一句 SQL 再檢查
+  hidden／raw／block，補掉兩段讀取間的空窗。話題頁與來源頁可能因此回短頁；不要為了
+  填滿頁面把被封鎖的內容送出去。
 
 ## The product rules, in code
 
@@ -53,8 +86,9 @@ Threads 的 topic，反過來做：
 
 R2 沒有全文索引，我們也不假裝有：
 
-- 話題搜尋是**完整**的（一次 `list`）。
-- 貼文搜尋只掃**最近 `SEARCH_SCAN_LIMIT` 則**，因為比對文字要開物件。回應會回報 `scanned` 和 `scanTruncated`，畫面就照實說「只找了最近 N 則」。
+- 話題搜尋是**完整**的（D1 `GROUP BY`）。
+- 貼文搜尋用 D1 `LIKE` 掃完整個**熱窗**，不讀 R2。回應帶 `coveredSince`，畫面照實說「找了某日期之後的貼文」；被驅逐的更舊內文仍在 R2，但不在搜尋範圍內。
+- `%` / `_` 是使用者輸入的普通文字，進 `LIKE` 前一定要 escape，不能偷偷變 wildcard。
 - 比對同時吃「降溫後」和「原文」—— 你搜自己打過的字，應該要找得到自己那篇，即使系統改寫過。
 
 **安靜地截斷結果，然後讓畫面看起來像搜了全部，就是假資料。**
@@ -63,8 +97,10 @@ R2 沒有全文索引，我們也不假裝有：
 
 作者能不能刪自己的貼文，不可以取決於排序有沒有選中它。
 
-- **索引是 `authors/<userId>/<postId>` 的零位元組物件**，寫在 `putPost()` 裡面 —— 不是各個路由自己記得呼叫。這樣 compose 和聯邦 ingest 都自動有索引，沒有任何建立貼文的路徑能忘記。`deletePost()` 收 `StoredPost` 而不是 id，就是為了刪得掉那條連結。
-- **作者其實也在 customMetadata 裡**（`meta.a`，`deleteAccount` 就是這樣掃的），所以索引不是「沒它就做不到」。索引是為了**誠實分頁**：過濾式掃描會在撞到頁數上限時停下來，然後畫面得說「只找了最近 N 則」—— 那對搜尋是合理答案，對「你自己寫過的東西」不是。
+- **作者是 `posts.author_id`，索引是 `posts_author`。** `putPost()` 寫一列就同時完成
+  發佈與作者索引，不再有第二個 `authors/` 物件可能漂開。
+- **分頁是 D1 range scan。** post id 的反轉 timestamp 讓 `ORDER BY id` 直接是新到舊，
+  因此「我的貼文」不會因掃描預算而只列出一部分。
 - **被檢舉隱藏的貼文照樣列出來**，這是作者唯一還碰得到它們的地方。所以 `PostSchema` 有 `hidden`，`PostCard` 看到就畫「被檢舉後收起來了」。**隱藏的貼文畫得跟正常的一樣，等於跟作者說他的文還在。**
 
 ### Operator review（`apps/api/src/routes/operator.ts`）
@@ -74,7 +110,9 @@ R2 沒有全文索引，我們也不假裝有：
 - **`GET /v1/operator/hidden` / `POST .../restore` / `DELETE ...`**，用 `OPERATOR_TOKEN` 這個 bearer secret，**不是**帶 operator 旗標的帳號：旗標藏在 session token 後面，而 session token 掉一支手機就變成別人的。
 - **沒設 `OPERATOR_TOKEN` 就整組 404**（不是 401）—— 跟 federation、passkey 同一套邏輯。收真實使用者之前一定要設，不然自動隱藏沒有回頭路。
 - **還原會一併刪掉那些檢舉。** 留著的話同一批已經判過的檢舉會在下一則進來時又把它推過門檻，還原只撐到下一次檢舉為止。
-- **回應不含檢舉人 id。** 判斷內容不需要知道誰檢舉的，而「一人一列」的 key 結構已經保證三則就是三個人 —— 那本來就是唯一需要身分來確認的事。
+- **回應不含檢舉人 id。** 判斷內容不需要知道誰檢舉的，而
+  `reports` 的 `(post_id, reporter_id)` primary key 已經保證三列就是三個人 ——
+  那本來就是唯一需要身分來確認的事。
 
 ## Mandatory rules — read before writing UI code
 
@@ -269,6 +307,9 @@ bun run dev                  # bun --filter '*' → api 和 mobile 的 dev serve
 # API
 cd apps/api
 cp .dev.vars.example .dev.vars   # 第一次
+bunx wrangler d1 create xrend    # 第一次，把回傳的 database_id 填進 wrangler.jsonc
+bunx wrangler d1 migrations apply xrend            # 本機
+bunx wrangler d1 migrations apply xrend --remote   # 上線前
 bun run dev                      # wrangler dev，localhost:8787
 bun run seed                     # 灌一些本機貼文進去（dev 專用）
 
@@ -294,7 +335,7 @@ bun run ios
 | 發文一直 422 | `analyzeHeat` 判定是 `hot`。那是設計，不是 bug — 那顆按鈕本來就該是「算了啦」 |
 | 白天卻只看得到食物 | 伺服器在 `night_snack` 模式；檢查 `feedModeAt()` 和 worker 的時區 |
 | 標籤一直被退回 | `checkTopic` 是零容忍，`analyzeHeat` 抓到任何訊號就退。那是設計 |
-| 搜尋找不到明明存在的舊貼文 | 只掃最近 `SEARCH_SCAN_LIMIT` 則；`scanTruncated` 會是 true，畫面要照實說 |
+| 搜尋找不到明明存在的舊貼文 | 看 `coveredSince`；熱窗外的內文仍在 R2，但刻意不在搜尋範圍內 |
 | 訂閱了但一直沒東西 | 先看 `lastProblem`。`auth_required` 是那個站關掉未登入讀取（g0v.social 的 tag 永遠是這個），不是網路問題 |
 | 某些訂閱好像永遠不更新 | 每輪只跑 `USER_SOURCES_PER_RUN` 個，看 log 的 `deferred` |
 | 同一篇文章出現兩次 | Matters 一篇會發 `Article` 加一個給 Threads 的 companion `Note`，id 不同 `url` 相同。`dedupeByUrl` 挑 `Article`（**不是挑比較長的 —— companion 反而比較長**），跨輪則靠 `fediverse/urls/` 那個 marker |
@@ -302,13 +343,16 @@ bun run ios
 | 連結帳號的路由 404 | `MASTODON_LINK_REDIRECT_URI` 沒設 |
 | App 變紅色 | 暴力模式開著。設定 →「暴力模式」關掉 |
 | 開了暴力模式但沒有沒降溫的貼文 | 要等下一輪 cron。舊的那些當初就被擋掉了，不會回溯補進來 |
-| 沒開暴力模式卻看到沒降溫的貼文 | `includeRaw` 漏傳了，或話題連結少寫 `r` 旗標。這是最嚴重的那種 bug |
+| 沒開暴力模式卻看到沒降溫的貼文 | `includeRaw` 漏傳了，或公開 detail read 沒用 `publicView` 再檢查 `posts.raw`。這是最嚴重的那種 bug |
 | 系統不跳 passkey 視窗 | `app.json` 的 `ios.associatedDomains` 要跟 `WEBAUTHN_RP_ID` 一致，而且那個網域要真的用 HTTPS 提供 `apple-app-site-association` |
 | Apple 登入一直 401 | `APPLE_AUDIENCES` 要包含 app 的 bundle id。`aud` 不符是**故意**擋掉的 |
 | 登入路由 404 | `WEBAUTHN_RP_ID`（或 `FEDIVERSE_DOMAIN`）/ `APPLE_AUDIENCES` 沒設 |
 | 別的站台追蹤不到 | `FEDIVERSE_DOMAIN` 沒設 → 所有 AP 路由 404。設了就要跟真實對外主機名一致 |
 | inbox 一直 401 | 簽章驗證失敗。`verifySignature` 要求同時涵蓋 `(request-target)`、`digest`、`date`，而且 keyId 必須跟 actor 同 origin |
-| 讀取舊貼文時某個欄位是 undefined | R2 存的是當時的形狀。在 `storage/posts.ts` 的 `hydrate()` 補預設值，不要在使用端加 `??` |
+| feed 忽然要讀 R2 | 有人把 `posts.text` 的熱窗 fallback 當成常態路徑了。見〈儲存分層〉 |
+| 貼文列表出現空白卡片 | D1 有列但 R2 沒內文且熱窗已過。`getPosts` 應該把它丟掉 —— 檢查 `resolve()` |
+| 測試說 schema 少一欄 | `migrations/*.sql` 是唯一真相，`fake-d1.ts` 直接讀它 |
+| 讀取舊貼文時某個欄位是 undefined | 舊的列缺欄位。在 `storage/posts.ts` 的 `toPost()` 補預設值，不要在使用端加 `??`；新欄位一律給 `DEFAULT` |
 
 ## 帳號（`apps/api/src/auth/`、`apps/mobile/libs/auth/`）
 
@@ -332,9 +376,9 @@ bun run ios
 Token 是 `<userId>.<epoch>.<HMAC("<userId>.<epoch>")>`。那個 epoch 存在帳號紀錄裡（`StoredUser.tokenEpoch`），`POST /v1/session/revoke` 把它加一 —— **所有發出去過的 token 一次全部失效**，然後回一個新的給發起請求的那台裝置。
 
 - **epoch 在 HMAC 涵蓋的範圍內。** 改掉它簽章就不對了，所以撤銷擋得住改過的 client。
-- **`requireSession` 每一次請求都讀一次帳號紀錄**，讀取路由也一樣。以前只有寫入路由檢查（`requireActiveAccount`，已經拿掉了），理由是「刪掉的帳號沒東西可讀」—— 那句話對，但跟撤銷無關：**被撤銷的 token 屬於一個活著的帳號**，後面有 feed、有貼文列表、有封鎖名單。只擋寫入的撤銷是設定畫面沒辦法誠實承諾的東西。代價是每個請求多一次小的 R2 讀取。
+- **`requireSession` 每一次請求都讀一次 D1 帳號列**，讀取路由也一樣。以前只有寫入路由檢查（`requireActiveAccount`，已經拿掉了），理由是「刪掉的帳號沒東西可讀」—— 那句話對，但跟撤銷無關：**被撤銷的 token 屬於一個活著的帳號**，後面有 feed、有貼文列表、有封鎖名單。只擋寫入的撤銷是設定畫面沒辦法誠實承諾的東西。
 - **不動憑證。** 這是結束 session，不是移除掉在那支手機上的 passkey —— 那是同一個畫面裡另一個刻意的動作，而且最後一組拒絕移除。
-- **舊的帳號紀錄沒有 `tokenEpoch`，`hydrate()` 補 0。** 不補的話 `undefined !== 0`，一次部署就會把所有人登出。
+- **`token_epoch` 有 schema default 0。** 新欄位也要在 migration 裡給安全預設，避免部署後把既有 session 全部拒絕。
 
 App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定是 app 還是登入畫面，不會閃。
 
@@ -343,10 +387,10 @@ App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同�
 App Review 5.1.1(v) 要求，但真正的理由更簡單：**貼文還在的「已刪除帳號」是一句謊話**。
 
 - **衛星資料先刪，帳號紀錄最後刪。** 中途掛掉的話帳號還在，重試找得到、接得下去。反過來刪會把其他東西孤立在那裡，再也列舉不到。
-- **掃描有頁數上限。** 撞到上限就**不刪帳號紀錄**，回 `complete: false` 讓 client 再呼叫一次。**絕對不要在只刪一半的情況下回成功** —— 那是唯一比失敗更糟的結果。
+- **索引清理不截斷。** 關聯資料用 D1 查詢／cascade 完整刪除；R2 只剩 exact key 或會翻到 EOF 的 credential index。`complete` 為舊 client 保留，但成功回應固定是 true。
 - **聯邦的 `Delete` 要在刪金鑰之前送出。** 金鑰沒了就簽不出來，沒簽名的 activity 每個站台都會丟掉。
 - **`requireSession` 會確認帳號還在。** session token 是無狀態 HMAC，帳號刪了 token 還是驗得過 —— 沒有這道檢查，留著自己 token 的人可以在要求刪除之後繼續發文。（這件事以前由 `requireActiveAccount` 只在寫入路由上做，現在跟 epoch 檢查一起併進 `requireSession`，讀取也一樣擋。）
-- **`authors/<userId>/` 的索引要跟著刪。** 掃描截斷的話一樣不刪帳號紀錄。
+- **帳號列最後刪。** 它 cascade followers／subscriptions／links／OAuth states，但放最後才能讓前面任何失敗仍可用同一個 session 重試。
 
 ### 網站與 Worker 共用一個網域（`apps/web/`）
 
@@ -368,9 +412,21 @@ xrend.app/.well-known/*  /ap/*  → Hono
 **`eas.json` 有嚴格 schema 驗證，放不了註解。** 連 `"//": "…"` 這種鍵都會被拒（`"cli.//appVersionSource" is not allowed`），所以理由寫在這裡：
 
 - **`appVersionSource: "remote"`** —— build number 由 EAS 管，不放 `app.json`。兩個人同一天出版本不會撞號，被退件之後重建也不用為了加一而 commit。
+- **preview／production 一定要在 profile 的 `env` 設 `EXPO_PUBLIC_API_URL=https://xrend.app`。** `EXPO_PUBLIC_*` 會在 build 時寫進 bundle；git-ignored 的 `.env.local` 不會被 EAS 上傳。漏掉就會 fallback 到手機自己的 `localhost:8787`，TestFlight 只會一直 loading。
 - **`ios.config.usesNonExemptEncryption: false`**（在 `app.json`）—— 出口合規。xrend 只用 HTTPS/TLS 和平台自己的 passkey、鑰匙圈加密，全部豁免。不設的話每一次 TestFlight 上傳都會問同一個問題。
 - **`ios/` 是 gitignore 的，EAS 會自己跑 `expo prebuild`。** 所以本機那份 native 專案再舊都不影響 EAS build —— 它只影響 `bun run ios`。`usesAppleSignIn` 和 `associatedDomains` 是在 EAS 上被 prebuild 讀進去的，capability syncing 也是在那時候把 Sign in with Apple 和 Associated Domains 開到 App ID 上。
 - **`appleTeamId: 538MCM44UX`**（Savori Inc.）—— App ID `app.xrend` 必須在這個 team 底下。
+
+Build script（root 和 `apps/mobile` 都能跑）：
+
+| Script | 跑在哪 | 用途 |
+|---|---|---|
+| `build:ios:sim` | 本機 | 模擬器 build，**不用簽章**，迭代最快 |
+| `build:ios:local` | 本機 | 產出可上傳的 `.ipa`。要 Xcode + fastlane + CocoaPods |
+| `build:ios:prod` | EAS 雲端 | 排隊比較久，但不吃你的機器 |
+| `submit:ios` | — | 把最後一個 build 送到 App Store Connect |
+
+`--local` 只是把 EAS 的建置步驟搬到你的機器，**憑證還是跟 EAS 拿**（所以還是要登入）。root 的那幾個是 `--cwd` 直接委派，不是 `--filter '*'` —— 這些是互動式、只有 iOS 的指令。
 
 ### AASA / assetlinks（`apps/api/src/routes/well-known.ts`）
 
@@ -425,7 +481,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 - **沒探測過就不給訂。** `POST /v1/sources/probe` 會真的去抓一次，回報 `readable`、`problem`、`sampled`/`usable`。這不是謹慎，是誠實：g0v.social 的 tag 永遠是 `auth_required`，憑感覺給一顆訂閱鈕等於發一列永遠空著的東西給人，而且看起來像 xrend 壞了。
 - **`usable: 0` 但 `readable: true` 照樣可以訂。** 安靜的帳號不是壞掉的帳號，畫面照實說。
 - **一個來源一個分類，第一個註冊的人宣告。** 貼文是共用的，兩個分類會變成同一則依讀的人不同而歸檔不同。後來的訂閱者沿用，UI 顯示回傳的那個而不是送出去的那個。
-- **沒人訂的來源會解除註冊**（`srcsubs/<sourceId>/` 空了就刪 registry）。不然 cron 會為了一個沒人持有的訂閱，每十五分鐘去敲別人的伺服器。
+- **沒人訂的來源會解除註冊**（刪 subscription 後用 D1 `NOT EXISTS` 清 registry）。不然 cron 會為了一個沒人持有的訂閱，每十五分鐘去敲別人的伺服器。
 - **每輪有預算，而且會講。** `dueSources` 按 `lastRunAt` 排（沒跑過的排最前），一輪跑 `USER_SOURCES_PER_RUN` 個，`summary.deferred` 報還有幾個沒輪到。**安靜地只服務前十二個，看起來會跟跟得上一模一樣。**
 - **訂閱清單也吃宵夜模式。** `SourcePostsResponse.mode` 就是為了這個。不擋的話，「我只是在看訂閱」就是整個 app 唯一那條規則的破口。
 
@@ -450,11 +506,11 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 實作上要保住的性質：
 
 - **過濾是 default-deny。** `listCandidates` / `listTopicPosts` 的 `includeRaw` 預設 false，忘記傳的路由會**少給**而不是多給。`c.var.violentMode` 由兩個 session middleware 都設（訪客是 false），不是 optional。
-- **話題連結也要帶 `r` 旗標。** 不帶的話 raw 貼文會在 feed 被擋住、卻能從它剛好帶的任何 tag 走進去。
-- **搜尋和訂閱清單多一道 body 層檢查**，補 list 和 read 之間的空窗。
+- **話題查詢 join `posts.raw`。** 不查那一欄，raw 貼文會在 feed 被擋住、卻能從它剛好帶的任何 tag 走進去。
+- **公開 detail 查詢再檢查 hidden／raw／block**，補 candidate list 和 body read 之間的空窗。
 - **收進來就是不降溫。** `text` 是作者真的寫的字、`softenedBy` 是 `'none'`、`heat` 是真的讀數。改寫完再說它降溫過就是 rule 8 講的那種謊。卡片上有「沒降溫」的 chip。
-- **沒人開就不收。** `anyViolentMode()` 一輪一次 `list({limit:1})`，沒人要的時候檔案庫不會為了以防萬一堆 raw 內容。
-- **`flags/violent/<userId>` 由 `setViolentMode()` 一起維護**，不是各處自己記得寫 —— 跟 `putPost` 寫作者索引同一個理由。
+- **沒人開就不收。** `anyViolentMode()` 一輪做一次 partial-index lookup，沒人要的時候檔案庫不會為了以防萬一堆 raw 內容。
+- **開關就是 `users.violent_mode`。** session middleware 從同一列取得 token epoch 與模式，不維護第二份旗標。
 
 ### 連結帳號（`apps/api/src/routes/links.ts`）
 
@@ -463,7 +519,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 - **`MASTODON_LINK_REDIRECT_URI` 沒設就整組 404**，跟 federation、passkey、operator 同一套。註冊在一個回不到 app 的 redirect 上的 OAuth client 不是「比較差」，是每試一次就在別人伺服器上留一個永遠走不完的 app 註冊。
 - **scope 只要 `write:statuses`。** 不是 `write`（含追蹤、封鎖、媒體），更不是 `read` —— 為了發一則貼文拿走人家整條時間軸不合理。要加的話，理由寫在加的那個 commit 裡。
 - **授權開系統瀏覽器（`openAuthSessionAsync`），不是 WebView。** WebView 也能動，同時也讓 xrend 變成一個「合理會外洩 Mastodon 密碼」的地方。
-- **`state` 存 R2、一次性、10 分鐘，過期的也會被消耗掉。** 跟 passkey challenge 同一個形狀同一個理由。它同時帶 userId 和 host，所以 callback 綁在發起它的那個請求上 —— 呼叫端不能改成別的 host，也不能完成別人的授權。
+- **`state` 存 D1、一次性、10 分鐘，過期的也會被消耗掉。** `DELETE … RETURNING` 讓兩個並行 callback 只有一個拿得到；它同時帶 userId 和 host，所以 callback 綁在發起它的那個請求上 —— 呼叫端不能改成別的 host，也不能完成別人的授權。
 - **存之前一定 `verifyCredentials`。** 設定畫面上的 handle 要是發 token 那台伺服器確認過的，不是 client 自稱的。
 - **送出去的是 `post.text`（降溫後）**，跟 federate 出去的同一份。送草稿等於推翻作者按下發布時做的選擇。
 - **Cross-post 是每則各自決定，預設關，發完就清掉。** 常駐的「一律同步」會在你早就不想的時候繼續替你發。

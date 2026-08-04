@@ -8,18 +8,23 @@ import { Hono } from 'hono';
 import type { AppBindings, Env } from '../src/env';
 import { ApiError, errorBody } from '../src/http';
 import { operatorRoutes } from '../src/routes/operator';
-import { authorLinkKey } from '../src/storage/keys';
-import { putReport } from '../src/storage/moderation';
-import { getPost, hidePost, putPost, type StoredPost } from '../src/storage/posts';
-import { setReaction } from '../src/storage/reactions';
+import { countReporters, putReport } from '../src/storage/moderation';
+import {
+  getPost,
+  hidePost,
+  listCandidates,
+  putPost,
+  type StoredPost,
+} from '../src/storage/posts';
+import { readReactions, setReaction } from '../src/storage/reactions';
 import { createPostId } from '../src/storage/posts';
-import { linkTopics } from '../src/storage/topics';
-import { createFakeBucket } from './fake-bucket';
+import { listTopicPosts } from '../src/storage/topics';
+import { createFakeStore } from './fake-d1';
 
 const SECRET = 'operator-secret-do-not-ship';
 const NOW = Date.parse('2026-08-03T06:00:00Z');
 
-let bucket: ReturnType<typeof createFakeBucket>;
+let store: ReturnType<typeof createFakeStore>;
 
 function app(): Hono<AppBindings> {
   const instance = new Hono<AppBindings>();
@@ -35,7 +40,8 @@ function app(): Hono<AppBindings> {
 // to the default and quietly hand the secret to a test asserting its absence.
 const env = (overrides: Partial<Env> = {}): Env =>
   ({
-    XREND_BUCKET: bucket,
+    XREND_BUCKET: store.bucket,
+    XREND_DB: store.db,
     SESSION_SECRET: 'unused',
     OPERATOR_TOKEN: SECRET,
     ...overrides,
@@ -63,22 +69,17 @@ async function makePost(id: string, topics: string[] = []): Promise<StoredPost> 
     topics,
     remote: null,
   };
-  await putPost(bucket, post);
-  await linkTopics(bucket, post.id, topics, {
-    heat: post.heat.score,
-    category: post.category,
-    createdAt: NOW,
-  });
+  await putPost(store, post);
   return post;
 }
 
 async function hidden(topics: string[] = []): Promise<StoredPost> {
   const post = await makePost('h', topics);
-  return hidePost(bucket, post, NOW + 1000);
+  return hidePost(store, post, NOW + 1000);
 }
 
 beforeEach(() => {
-  bucket = createFakeBucket();
+  store = createFakeStore();
 });
 
 describe('the operator gate', () => {
@@ -117,14 +118,14 @@ describe('the operator gate', () => {
 describe('the hidden queue', () => {
   test('lists a hidden post with the reasons given', async () => {
     const post = await hidden();
-    await putReport(bucket, {
+    await putReport(store, {
       postId: post.id,
       reporterId: 'u_one',
       reason: 'harassment',
       note: '針對某個人',
       createdAt: NOW + 1,
     });
-    await putReport(bucket, {
+    await putReport(store, {
       postId: post.id,
       reporterId: 'u_two',
       reason: 'spam',
@@ -145,7 +146,7 @@ describe('the hidden queue', () => {
   // person already proves a count of three means three people.
   test('never reveals who reported', async () => {
     const post = await hidden();
-    await putReport(bucket, {
+    await putReport(store, {
       postId: post.id,
       reporterId: 'u_secret_reporter',
       reason: 'hate',
@@ -171,7 +172,7 @@ describe('the hidden queue', () => {
 describe('restoring', () => {
   test('puts the post back and clears the reports that buried it', async () => {
     const post = await hidden();
-    await putReport(bucket, {
+    await putReport(store, {
       postId: post.id,
       reporterId: 'u_one',
       reason: 'spam',
@@ -182,21 +183,17 @@ describe('restoring', () => {
     const response = await call(`/v1/operator/posts/${post.id}/restore`, { method: 'POST' });
 
     expect(response.status).toBe(200);
-    expect((await getPost(bucket, post.id))?.hiddenAt).toBeNull();
+    expect((await getPost(store, post.id))?.hiddenAt).toBeNull();
     // Left in place, the same already-ruled-on reports would push the count back
     // over the threshold on the very next one and re-bury it.
-    expect((await bucket.list({ prefix: `reports/${post.id}/`, limit: 100 })).objects).toEqual([]);
+    expect(await countReporters(store, post.id)).toBe(0);
   });
 
   test('a restored post is a feed candidate again', async () => {
     const post = await hidden();
     await call(`/v1/operator/posts/${post.id}/restore`, { method: 'POST' });
 
-    const listed = await bucket.list({ prefix: 'posts/', limit: 100, include: ['customMetadata'] });
-    const entry = listed.objects.find((object) => object.key.includes(post.id));
-
-    // `x === '1'` in customMetadata is what the candidate scan drops on.
-    expect(entry?.customMetadata?.x).toBeUndefined();
+    expect((await listCandidates(store, 10)).candidates.map((entry) => entry.id)).toContain(post.id);
   });
 
   test('refuses to restore a post that was never hidden', async () => {
@@ -221,8 +218,8 @@ describe('restoring', () => {
 describe('removing for good', () => {
   test('takes the post and everything hanging off it', async () => {
     const post = await hidden(['宵夜']);
-    await setReaction(bucket, post.id, 'u_reader', 'melt');
-    await putReport(bucket, {
+    await setReaction(store, post.id, 'u_reader', 'melt');
+    await putReport(store, {
       postId: post.id,
       reporterId: 'u_one',
       reason: 'illegal',
@@ -232,17 +229,20 @@ describe('removing for good', () => {
 
     expect((await call(`/v1/operator/posts/${post.id}`, { method: 'DELETE' })).status).toBe(204);
 
-    expect(await getPost(bucket, post.id)).toBeNull();
-    expect(await bucket.get(authorLinkKey('u_author', post.id))).toBeNull();
-    expect((await bucket.list({ prefix: `reactions/${post.id}/`, limit: 100 })).objects).toEqual([]);
-    expect((await bucket.list({ prefix: `reports/${post.id}/`, limit: 100 })).objects).toEqual([]);
-    expect((await bucket.list({ prefix: 'topics/', limit: 100 })).objects).toEqual([]);
+    expect(await getPost(store, post.id)).toBeNull();
+    expect((await readReactions(store, post.id, 'u_reader')).counts).toEqual({
+      sip: 0,
+      melt: 0,
+      drift: 0,
+    });
+    expect(await countReporters(store, post.id)).toBe(0);
+    expect((await listTopicPosts(store, '宵夜', 20)).postIds).toEqual([]);
   });
 
   test('can remove a post that was never hidden', async () => {
     // Not everything actionable arrives through the report threshold.
     const post = await makePost('visible');
     expect((await call(`/v1/operator/posts/${post.id}`, { method: 'DELETE' })).status).toBe(204);
-    expect(await getPost(bucket, post.id)).toBeNull();
+    expect(await getPost(store, post.id)).toBeNull();
   });
 });

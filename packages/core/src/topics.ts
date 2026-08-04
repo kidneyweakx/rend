@@ -40,11 +40,11 @@ const DELETE_CODE_POINT = 0x7f;
 const FIRST_PRINTABLE_CODE_POINT = 0x20;
 
 /**
- * Reject characters that would make a topic unsafe to put in a key or a query.
+ * Reject characters that would make a topic ambiguous in a URL or query.
  *
- * Whitespace and `#` make tags ambiguous to parse; `/` breaks the R2 key layout
- * and `,` breaks the comma-separated query params; control characters are never
- * legitimate and would poison a key.
+ * Whitespace and `#` make tags ambiguous to parse; `/` splits the topic route
+ * and `,` breaks comma-separated query params; control characters are never
+ * legitimate in a label.
  *
  * Written as a scan rather than a regex on purpose — a character class holding
  * literal control bytes is unreadable and easy to corrupt in an edit.

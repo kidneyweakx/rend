@@ -12,13 +12,14 @@
 // stored epoch invalidates every token ever issued for that account, because the
 // number they were signed over no longer matches the one on record.
 //
-// That check costs one small R2 read on *every* authenticated request, reads
+// That check costs one small D1 lookup on *every* authenticated request, reads
 // included. The account-still-exists check this replaces was deliberately
 // mutation-only, on the grounds that a deleted account has nothing left to read
 // — true, and irrelevant here: a revoked token belongs to a live account with a
 // feed, a post list and a block list behind it. Revocation that only stops
 // writes would be a promise the settings screen could not honestly make.
 
+import { storeFor } from './storage/store';
 import type { Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { AppBindings } from './env';
@@ -132,7 +133,7 @@ async function authenticate(c: Context<AppBindings>, token: string): Promise<str
   const claims = await verifyToken(secret, token);
   if (!claims) throw unauthorized('This session token did not verify.');
 
-  const user = await getUser(c.env.XREND_BUCKET, claims.userId);
+  const user = await getUser(storeFor(c.env), claims.userId);
   // Deleting an account cannot invalidate a stateless HMAC, so without this
   // someone who kept their token could keep posting after asking to be deleted.
   if (!user) throw unauthorized('This account no longer exists.');

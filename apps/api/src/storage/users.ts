@@ -1,26 +1,14 @@
+// Accounts, in D1.
+//
+// Nothing about an account is a blob, and three of the four questions asked of
+// this table are lookups by something other than the primary key — the actor
+// name, and "does anyone have 暴力模式 on". Those were an R2 mirror object and a
+// zero-byte flag registry respectively; here they are a unique index and a
+// partial index, with nothing to keep in sync.
+
 import { handleFor } from '@repo/core';
 import { preferredUsername } from '../fediverse/config';
-import { userKey } from './keys';
-
-/**
- * Reverse lookup for the ActivityPub username.
- *
- * `preferredUsername()` derives an ASCII wire name from a user id one-way, so
- * serving `/ap/users/u8d9b9551` needs this mapping to get back to the account.
- */
-function usernameKey(username: string): string {
-  return `fediverse/usernames/${username}.json`;
-}
-
-export async function userIdForUsername(
-  bucket: R2Bucket,
-  username: string
-): Promise<string | null> {
-  const object = await bucket.get(usernameKey(username));
-  if (!object) return null;
-  const parsed = (await object.json()) as { userId?: string };
-  return typeof parsed.userId === 'string' ? parsed.userId : null;
-}
+import type { Store } from './store';
 
 /**
  * An account is a device and a soft nickname. No email, no display name, no
@@ -42,23 +30,28 @@ export interface StoredUser {
    * what the *server* returns, and `requireSession` already reads this record on
    * every request for `tokenEpoch`, so reading it costs nothing extra.
    */
-  violentMode?: boolean;
+  violentMode: boolean;
+}
+
+interface UserRow {
+  id: string;
+  created_at: number;
+  token_epoch: number;
+  violent_mode: number;
 }
 
 /**
- * Fill in fields that records written by an older build do not have.
- *
- * `tokenEpoch` did not always exist, and a `NaN`/`undefined` here would compare
- * unequal to every token's claim and silently sign that account out forever.
+ * A row is not a `StoredUser` — SQLite has no boolean, and `token_epoch` has to
+ * survive a NULL from a row written before the column existed rather than
+ * becoming `NaN`, which would compare unequal to every token's claim and sign
+ * that account out forever.
  */
-function hydrate(raw: unknown): StoredUser {
-  const stored = raw as StoredUser;
+function toUser(row: UserRow): StoredUser {
   return {
-    ...stored,
-    tokenEpoch: Number.isSafeInteger(stored.tokenEpoch) ? stored.tokenEpoch : 0,
-    // Defaults off, so a record written before the mode existed reads as an
-    // account that has not asked for uncooled content — which it has not.
-    violentMode: stored.violentMode === true,
+    id: row.id,
+    createdAt: row.created_at,
+    tokenEpoch: Number.isSafeInteger(row.token_epoch) ? row.token_epoch : 0,
+    violentMode: row.violent_mode === 1,
   };
 }
 
@@ -68,32 +61,44 @@ function hydrate(raw: unknown): StoredUser {
  * exist before the authenticator is asked anything.
  */
 export async function createUser(
-  bucket: R2Bucket,
+  store: Store,
   now: number,
   userId?: string
 ): Promise<StoredUser> {
-  const user: StoredUser = {
-    id: userId ?? `u_${crypto.randomUUID()}`,
-    createdAt: now,
-    tokenEpoch: 0,
-  };
-  await Promise.all([
-    bucket.put(userKey(user.id), JSON.stringify(user), {
-      httpMetadata: { contentType: 'application/json' },
-    }),
-    bucket.put(
-      usernameKey(preferredUsername(user.id)),
-      JSON.stringify({ userId: user.id, username: preferredUsername(user.id) }),
-      { httpMetadata: { contentType: 'application/json' } }
-    ),
-  ]);
-  return user;
+  const id = userId ?? `u_${crypto.randomUUID()}`;
+  await store.db
+    .prepare(
+      'INSERT INTO users (id, username, created_at, token_epoch, violent_mode) VALUES (?, ?, ?, 0, 0)'
+    )
+    .bind(id, preferredUsername(id), now)
+    .run();
+
+  return { id, createdAt: now, tokenEpoch: 0, violentMode: false };
 }
 
-export async function getUser(bucket: R2Bucket, userId: string): Promise<StoredUser | null> {
-  const object = await bucket.get(userKey(userId));
-  if (!object) return null;
-  return hydrate(await object.json());
+export async function getUser(store: Store, userId: string): Promise<StoredUser | null> {
+  const row = await store.db
+    .prepare('SELECT id, created_at, token_epoch, violent_mode FROM users WHERE id = ?')
+    .bind(userId)
+    .first<UserRow>();
+  return row ? toUser(row) : null;
+}
+
+/**
+ * Reverse lookup for the ActivityPub username.
+ *
+ * `preferredUsername()` derives an ASCII wire name from a user id one-way, so
+ * serving `/ap/users/u8d9b9551` needs this mapping to get back to the account.
+ */
+export async function userIdForUsername(
+  store: Store,
+  username: string
+): Promise<string | null> {
+  const row = await store.db
+    .prepare('SELECT id FROM users WHERE username = ?')
+    .bind(username)
+    .first<{ id: string }>();
+  return row?.id ?? null;
 }
 
 /**
@@ -103,52 +108,32 @@ export async function getUser(bucket: R2Bucket, userId: string): Promise<StoredU
  * asking to be the only one signed in should stay signed in, and making someone
  * re-run a passkey ceremony to achieve that would push them toward not doing it.
  *
- * Read-modify-write on a single object. Two of these racing would collapse into
- * one bump rather than two, which is harmless — both callers wanted every older
- * token dead, and both get that.
+ * `token_epoch = token_epoch + 1` is evaluated by SQLite, so unlike the R2
+ * version this is not a read-modify-write and two of these racing produce two
+ * bumps rather than one. `RETURNING` means it also costs one round trip.
  */
-export async function bumpTokenEpoch(bucket: R2Bucket, userId: string): Promise<number | null> {
-  const user = await getUser(bucket, userId);
-  if (!user) return null;
-
-  const updated: StoredUser = { ...user, tokenEpoch: user.tokenEpoch + 1 };
-  await bucket.put(userKey(userId), JSON.stringify(updated), {
-    httpMetadata: { contentType: 'application/json' },
-  });
-  return updated.tokenEpoch;
+export async function bumpTokenEpoch(store: Store, userId: string): Promise<number | null> {
+  const row = await store.db
+    .prepare('UPDATE users SET token_epoch = token_epoch + 1 WHERE id = ? RETURNING token_epoch')
+    .bind(userId)
+    .first<{ token_epoch: number }>();
+  return row?.token_epoch ?? null;
 }
 
-/**
- * 暴力模式 の on/off, plus the registry entry the ingest reads.
- *
- * The zero-byte `flags/violent/<userId>` object exists so the cron can answer
- * "does anyone want uncooled imports?" with one `list({ limit: 1 })` instead of
- * scanning every account record. Kept in step with the flag here, in the one
- * function that sets it, rather than by each caller remembering — same reason
- * `putPost` writes the author index.
- */
+/** 暴力模式 の on/off. Returns null when there is no such account. */
 export async function setViolentMode(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   enabled: boolean
 ): Promise<StoredUser | null> {
-  const user = await getUser(bucket, userId);
-  if (!user) return null;
-
-  const updated: StoredUser = { ...user, violentMode: enabled };
-  await bucket.put(userKey(userId), JSON.stringify(updated), {
-    httpMetadata: { contentType: 'application/json' },
-  });
-
-  await (enabled
-    ? bucket.put(violentFlagKey(userId), '')
-    : bucket.delete(violentFlagKey(userId)));
-
-  return updated;
-}
-
-export function violentFlagKey(userId: string): string {
-  return `flags/violent/${userId}`;
+  const row = await store.db
+    .prepare(
+      'UPDATE users SET violent_mode = ? WHERE id = ?' +
+        ' RETURNING id, created_at, token_epoch, violent_mode'
+    )
+    .bind(enabled ? 1 : 0, userId)
+    .first<UserRow>();
+  return row ? toUser(row) : null;
 }
 
 /**
@@ -157,10 +142,19 @@ export function violentFlagKey(userId: string): string {
  * The ingest calls this once per round. False means the cooler's refusal stands
  * for everything that comes in, which is the default and stays the default —
  * the archive does not accumulate raw content just in case.
+ *
+ * `posts_raw`'s sibling: a partial index over the handful of rows with the flag
+ * on, so this never looks at an account that does not have it.
  */
-export async function anyViolentMode(bucket: R2Bucket): Promise<boolean> {
-  const listed = await bucket.list({ prefix: 'flags/violent/', limit: 1 });
-  return listed.objects.length > 0;
+export async function anyViolentMode(store: Store): Promise<boolean> {
+  const row = await store.db
+    .prepare('SELECT 1 AS hit FROM users WHERE violent_mode = 1 LIMIT 1')
+    .first<{ hit: number }>();
+  return row !== null;
+}
+
+export async function deleteUser(store: Store, userId: string): Promise<void> {
+  await store.db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
 }
 
 /** Handles are derived, not stored — see `handleFor` in @repo/core. */

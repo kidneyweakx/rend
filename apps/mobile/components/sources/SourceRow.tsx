@@ -27,13 +27,26 @@ export function SourceRow({
   const { theme } = useTheme();
   const t = useT();
 
-  const status = source.lastProblem
-    ? { text: t(`sources.problem.${source.lastProblem}`), tone: 'error' as const }
-    : source.lastRunAt === null
-      ? { text: t('sources.lastRun.never'), tone: 'tertiary' as const }
-      : source.lastImported
-        ? { text: t('sources.lastRun.imported', { count: source.lastImported }), tone: 'secondary' as const }
-        : { text: t('sources.lastRun.none'), tone: 'tertiary' as const };
+  // A preset has no run history to report — it is not in the registry — and
+  // 「還沒抓過」 would be a flat lie about a source that has been running since
+  // before this account existed.
+  //
+  // It does not show `postCount` either, and that is the honest choice rather
+  // than a missing feature: posts imported before sources were attributed carry
+  // no `source_id`, and their source cannot be recovered — a tag timeline
+  // returns posts from whatever instance the *author* is on, so the host on the
+  // post says nothing about which source fetched it. A count next to a preset
+  // would therefore read as a total and not be one. The category is the thing
+  // that is true about a preset on every row: the operator declared it.
+  const status = source.preset
+    ? null
+    : source.lastProblem
+      ? { text: t(`sources.problem.${source.lastProblem}`), tone: 'error' as const }
+      : source.lastRunAt === null
+        ? { text: t('sources.lastRun.never'), tone: 'tertiary' as const }
+        : source.lastImported
+          ? { text: t('sources.lastRun.imported', { count: source.lastImported }), tone: 'secondary' as const }
+          : { text: t('sources.lastRun.none'), tone: 'tertiary' as const };
 
   return (
     <View
@@ -61,18 +74,26 @@ export function SourceRow({
           <ThemedText variant="bodyMedium" numberOfLines={1}>
             {source.label}
           </ThemedText>
-          <ThemedText variant="captionSmall" tone={status.tone} numberOfLines={1}>
-            {status.text} · {t('sources.category', { category: t(`category.${source.category}`) })}
+          <ThemedText
+            variant="captionSmall"
+            tone={status?.tone ?? 'tertiary'}
+            numberOfLines={1}>
+            {status ? `${status.text} · ` : ''}
+            {t('sources.category', { category: t(`category.${source.category}`) })}
           </ThemedText>
         </View>
       </Pressable>
 
-      <ThemedIconButton
-        accessibilityLabel={t('sources.remove', { label: source.label })}
-        haptic="warning"
-        icon={(color, size) => <Ionicons name="close" size={size} color={color} />}
-        onPress={onRemove}
-      />
+      {/* No remove button on a preset: it is not a subscription, so there is
+          nothing to unsubscribe from. A disabled one would imply otherwise. */}
+      {source.preset ? null : (
+        <ThemedIconButton
+          accessibilityLabel={t('sources.remove', { label: source.label })}
+          haptic="warning"
+          icon={(color, size) => <Ionicons name="close" size={size} color={color} />}
+          onPress={onRemove}
+        />
+      )}
     </View>
   );
 }

@@ -1,13 +1,15 @@
-// The `authors/<userId>/<postId>` index behind 「我的貼文」.
+// Authorship, the thing 「我的貼文」 is built on.
 //
-// The property that matters is that it cannot drift from `posts/`: the link is
-// written by `putPost` and removed by `deletePost`, so no route can create a
-// post that is missing from its own author's list.
+// The property that matters has not changed — a post cannot exist and be
+// missing from its own author's list — but what guarantees it has. It used to
+// be that `putPost` wrote an `authors/<userId>/<postId>` link so no caller
+// could forget one; now the author is a column, so there is no second write to
+// forget. These tests assert the behaviour rather than the mechanism, which is
+// why most of them survived the move unchanged.
 
 import { analyzeHeat } from '@repo/core';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { deleteAccount } from '../src/account/delete';
-import { authorLinkKey, parseAuthorLinkKey } from '../src/storage/keys';
 import {
   createPostId,
   deletePost,
@@ -18,11 +20,11 @@ import {
   type StoredPost,
 } from '../src/storage/posts';
 import { createUser } from '../src/storage/users';
-import { createFakeBucket } from './fake-bucket';
+import { createFakeStore } from './fake-d1';
 
 const NOW = Date.parse('2026-08-03T06:00:00Z');
 
-let bucket: ReturnType<typeof createFakeBucket>;
+let store: ReturnType<typeof createFakeStore>;
 
 function draft(authorId: string, createdAt: number): StoredPost {
   const text = '便當裡的茄子今天很軟爛';
@@ -42,35 +44,32 @@ function draft(authorId: string, createdAt: number): StoredPost {
 
 async function write(authorId: string, createdAt: number): Promise<StoredPost> {
   const post = draft(authorId, createdAt);
-  await putPost(bucket, post);
+  await putPost(store, post);
   return post;
 }
 
 beforeEach(() => {
-  bucket = createFakeBucket();
+  store = createFakeStore();
 });
 
-describe('author link keys', () => {
-  test('round-trips a xrend user id', () => {
-    const postId = createPostId(NOW);
-    expect(parseAuthorLinkKey(authorLinkKey('u_abc', postId))).toEqual({
-      userId: 'u_abc',
-      postId,
-    });
-  });
+describe('author ids that are not xrend accounts', () => {
+  /**
+   * A federated post is authored by `remote:@someone@mastodon.social`, which
+   * contains `@`, `:` and no `u_` prefix.
+   *
+   * This used to be delicate: authorship was the middle of a key, so reading it
+   * back meant splitting `authors/<userId>/<postId>` on the *last* slash and
+   * arguing about which segment was guaranteed not to contain one. As a column
+   * the id is just a value, and the two kinds of author cannot be confused —
+   * but they still have to stay separate, so the test stays.
+   */
+  test('a federated author keeps a list of its own', async () => {
+    const remote = 'remote:@someone@mastodon.social';
+    const theirs = await write(remote, NOW);
+    const mine = await write('u_me', NOW - 1000);
 
-  // Federated posts are stored under `remote:@someone@mastodon.social`, so the
-  // author segment contains characters a xrend id never does.
-  test('round-trips a federated author id', () => {
-    const userId = 'remote:@someone@mastodon.social';
-    const postId = createPostId(NOW);
-    expect(parseAuthorLinkKey(authorLinkKey(userId, postId))).toEqual({ userId, postId });
-  });
-
-  test('rejects a key whose last segment is not a post id', () => {
-    expect(parseAuthorLinkKey('authors/u_abc/not-a-post')).toBeNull();
-    expect(parseAuthorLinkKey('authors/u_abc/')).toBeNull();
-    expect(parseAuthorLinkKey('posts/09998234567890-1a2b3c4d.json')).toBeNull();
+    expect((await listAuthorPosts(store, remote, 20)).postIds).toEqual([theirs.id]);
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([mine.id]);
   });
 });
 
@@ -79,7 +78,7 @@ describe('listAuthorPosts', () => {
     const older = await write('u_me', NOW - 60_000);
     const newer = await write('u_me', NOW);
 
-    const window = await listAuthorPosts(bucket, 'u_me', 20);
+    const window = await listAuthorPosts(store, 'u_me', 20);
 
     expect(window.postIds).toEqual([newer.id, older.id]);
     expect(window.nextCursor).toBeNull();
@@ -88,7 +87,7 @@ describe('listAuthorPosts', () => {
   test('returns nothing for an author who has written nothing', async () => {
     await write('u_someone_else', NOW);
 
-    expect((await listAuthorPosts(bucket, 'u_me', 20)).postIds).toEqual([]);
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([]);
   });
 
   test('never returns another account’s posts', async () => {
@@ -96,63 +95,79 @@ describe('listAuthorPosts', () => {
     await write('u_them', NOW - 1000);
     await write('u_them', NOW - 2000);
 
-    expect((await listAuthorPosts(bucket, 'u_me', 20)).postIds).toEqual([mine.id]);
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([mine.id]);
   });
 
   // A post pulled from the feed by reports is still the author's, and this is
   // the only screen left where they can reach it to delete it.
   test('still lists a post that reports hid', async () => {
     const post = await write('u_me', NOW);
-    await hidePost(bucket, post, NOW + 1000);
+    await hidePost(store, post, NOW + 1000);
 
-    expect((await listAuthorPosts(bucket, 'u_me', 20)).postIds).toEqual([post.id]);
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([post.id]);
   });
 
-  test('drops a link whose post is gone rather than returning a hole', async () => {
+  test('drops a row whose body is gone rather than returning a hole', async () => {
     const post = await write('u_me', NOW);
-    // Delete the body only — the state a delete that died between its two calls
-    // would leave behind.
-    await bucket.delete(`posts/${post.id}.json`);
+    // Evict the cached body and delete the archived one: between them, the
+    // state a delete that died after the row and before the object would leave.
+    await store.db.prepare('UPDATE posts SET text = NULL WHERE id = ?').bind(post.id).run();
+    await store.bucket.delete(`posts/${post.id}.json`);
 
-    const window = await listAuthorPosts(bucket, 'u_me', 20);
+    const window = await listAuthorPosts(store, 'u_me', 20);
     expect(window.postIds).toEqual([post.id]);
-    // The route resolves ids through `getPosts`, which is where the dangling
-    // link stops being visible.
-    expect(await getPosts(bucket, window.postIds)).toEqual([]);
+    // The route resolves ids through `getPosts`, which is where a row with
+    // nothing behind it stops being visible. Rendering it would be a blank card.
+    expect(await getPosts(store, window.postIds)).toEqual([]);
+  });
+
+  test('a row still inside the hot window needs no archive read at all', async () => {
+    const post = await write('u_me', NOW);
+    await store.bucket.delete(`posts/${post.id}.json`);
+
+    // The body is cached on the row, so losing the archive changes nothing here.
+    expect((await getPosts(store, [post.id])).map((p) => p.text)).toEqual([post.text]);
   });
 });
 
-describe('the index tracks posts/', () => {
-  test('putPost writes the link, so no caller can forget to', async () => {
+describe('authorship is a column, not an index to keep in sync', () => {
+  test('putPost alone makes a post appear in its author list', async () => {
     const post = await write('u_me', NOW);
 
-    expect(await bucket.get(authorLinkKey('u_me', post.id))).not.toBeNull();
+    // There is no second write to forget. That used to be enforced by putting
+    // the `authors/<userId>/<postId>` write inside `putPost`; now the guarantee
+    // is structural, because the author *is* a column on the row.
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([post.id]);
   });
 
   test('hidePost does not duplicate or drop the link', async () => {
     const post = await write('u_me', NOW);
-    await hidePost(bucket, post, NOW + 1000);
+    await hidePost(store, post, NOW + 1000);
 
-    expect((await listAuthorPosts(bucket, 'u_me', 20)).postIds).toEqual([post.id]);
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([post.id]);
   });
 
-  test('deletePost removes the link with the post', async () => {
+  test('deletePost removes the row with the post', async () => {
     const post = await write('u_me', NOW);
-    await deletePost(bucket, post);
+    await deletePost(store, post);
 
-    expect((await listAuthorPosts(bucket, 'u_me', 20)).postIds).toEqual([]);
-    expect(await bucket.get(authorLinkKey('u_me', post.id))).toBeNull();
+    expect((await listAuthorPosts(store, 'u_me', 20)).postIds).toEqual([]);
+    // The archived body goes too, so nothing is left to orphan.
+    expect(await store.bucket.get(`posts/${post.id}.json`)).toBeNull();
   });
 
-  test('deleting an account leaves no author links behind', async () => {
-    await createUser(bucket, NOW, 'u_gone');
-    await write('u_gone', NOW);
-    await write('u_gone', NOW - 1000);
+  test('deleting an account leaves nothing of its posts behind', async () => {
+    await createUser(store, NOW, 'u_gone');
+    const first = await write('u_gone', NOW);
+    const second = await write('u_gone', NOW - 1000);
 
-    const summary = await deleteAccount(bucket, 'u_gone');
+    const summary = await deleteAccount(store, 'u_gone');
 
     expect(summary.complete).toBe(true);
-    const listed = await bucket.list({ prefix: 'authors/', limit: 1000 });
-    expect(listed.objects).toEqual([]);
+    expect(summary.posts).toBe(2);
+    expect((await listAuthorPosts(store, 'u_gone', 20)).postIds).toEqual([]);
+    for (const post of [first, second]) {
+      expect(await store.bucket.get(`posts/${post.id}.json`)).toBeNull();
+    }
   });
 });

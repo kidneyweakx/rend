@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { routeAccess } from '../libs/auth/route-access';
 import { useGuest } from '../libs/auth/use-guest';
 import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
@@ -35,6 +36,10 @@ function RootNavigator() {
   // tabs are reachable, and so is the sign-in screen, so a write attempt can
   // push it on top rather than replacing the app underneath.
   const guest = useGuest();
+  // Every guard on this navigator, in one testable place — a screen left
+  // ungated becomes a candidate initial route, which is how a first launch
+  // once opened onto the server directory. See `route-access.ts`.
+  const access = routeAccess({ signedIn: session !== null, guest });
 
   return (
     <>
@@ -46,14 +51,14 @@ function RootNavigator() {
           headerShadowVisible: false,
           contentStyle: { backgroundColor: theme.background.primary },
         }}>
-        <Stack.Protected guard={session !== null || guest}>
+        <Stack.Protected guard={access.tabs}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         </Stack.Protected>
 
         {/* Composing needs an account, so the route does not exist without one.
             The FAB already checks, but a gate that only lives on the button is
             one deep link away from not being a gate. */}
-        <Stack.Protected guard={session !== null}>
+        <Stack.Protected guard={access.compose}>
           <Stack.Screen
             name="compose"
             options={{
@@ -64,16 +69,28 @@ function RootNavigator() {
           />
         </Stack.Protected>
 
-        {/* 聯邦訂閱. The directory is readable as a guest — it is a list of
-            other people's public servers — but subscribing writes to an
-            account, so those two screens need one. */}
-        <Stack.Screen name="source/discover" options={{ title: t('directory.title') }} />
-        <Stack.Protected guard={session !== null}>
-          <Stack.Screen name="source/add" options={{ title: t('sources.add.title') }} />
+        {/* 聯邦訂閱. Both of these are readable as a guest — a list of other
+            people's public servers, and a source's public posts — so they sit
+            behind the same guard as the tabs rather than behind a session.
+            You reach them from the 訂閱 tab, which is behind that guard too.
+
+            Inside a guard and not outside one, even though neither needs an
+            account: **an unguarded screen is a candidate initial route.** On a
+            fresh install nothing else here is rendered — no session, no guest
+            choice yet — so an unguarded `source/discover` won, and the app
+            opened straight onto the server directory instead of sign-in. */}
+        <Stack.Protected guard={access.browseSources}>
+          <Stack.Screen name="source/discover" options={{ title: t('directory.title') }} />
           <Stack.Screen name="source/[id]" options={{ title: t('sources.title') }} />
         </Stack.Protected>
 
-        <Stack.Protected guard={session === null}>
+        {/* Adding one writes to an account, so this is the only one that needs
+            a session. The 訂閱 tab sends a guest to sign-in instead. */}
+        <Stack.Protected guard={access.addSource}>
+          <Stack.Screen name="source/add" options={{ title: t('sources.add.title') }} />
+        </Stack.Protected>
+
+        <Stack.Protected guard={access.signIn}>
           <Stack.Screen name="sign-in" options={{ headerShown: false }} />
         </Stack.Protected>
       </Stack>

@@ -1,0 +1,20 @@
+{
+  "name": "xrend-r2-backfill",
+  "main": "scripts/backfill-r2-to-d1.ts",
+  "account_id": "8ed27adf5fb9847bb469619634095076",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "r2_buckets": [
+    {
+      "binding": "XREND_BUCKET",
+      "bucket_name": "xrend"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "XREND_DB",
+      "database_name": "xrend",
+      "database_id": "31d6007e-0584-4e45-816c-cf9869c9e0a8"
+    }
+  ]
+}

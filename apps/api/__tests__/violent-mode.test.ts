@@ -1,7 +1,7 @@
 // 暴力模式 — reading the fediverse uncooled.
 //
 // The property under test is containment. Uncooled posts exist in the same
-// bucket as everything else, so the only thing keeping them off a normal
+// store.bucket as everything else, so the only thing keeping them off a normal
 // account's screen is that every read path filters them. A regression here is
 // not a cosmetic bug: it shows somebody the exact content the whole product
 // exists to not show them.
@@ -14,9 +14,9 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { ingestNote } from '../src/fediverse/ingest';
 import type { RemoteNote } from '../src/fediverse/ingest';
 import { countRawPosts, listCandidates, putPost, type StoredPost } from '../src/storage/posts';
-import { linkTopics, listTopicPosts } from '../src/storage/topics';
+import { listTopicPosts } from '../src/storage/topics';
 import { anyViolentMode, createUser, getUser, setViolentMode } from '../src/storage/users';
-import { createFakeBucket } from './fake-bucket';
+import { createFakeStore } from './fake-d1';
 
 const NOW = Date.parse('2026-08-04T06:00:00Z');
 
@@ -24,10 +24,10 @@ const NOW = Date.parse('2026-08-04T06:00:00Z');
 const HOT = '你484白癡啊 這種垃圾言論根本就是塔綠班的認知作戰！！！';
 const CALM = '今天的便當有滷蛋，很不錯';
 
-let bucket: ReturnType<typeof createFakeBucket>;
+let store: ReturnType<typeof createFakeStore>;
 
 beforeEach(() => {
-  bucket = createFakeBucket();
+  store = createFakeStore();
 });
 
 function note(text: string): RemoteNote {
@@ -86,22 +86,14 @@ describe('the feed filter', () => {
     const normalResult = ingestNote(note(CALM), 'soft_daily');
     if (!rawResult.ok || !normalResult.ok) throw new Error('fixture');
 
-    await putPost(bucket, rawResult.post);
-    await putPost(bucket, normalResult.post);
-    for (const post of [rawResult.post, normalResult.post]) {
-      await linkTopics(bucket, post.id, ['日常'], {
-        heat: post.heat.score,
-        category: post.category,
-        createdAt: post.createdAt,
-        raw: post.raw,
-      });
-    }
+    await putPost(store, rawResult.post);
+    await putPost(store, normalResult.post);
     return { raw: rawResult.post, normal: normalResult.post };
   }
 
   test('hides uncooled posts by default', async () => {
     const { raw, normal } = await seed();
-    const ids = (await listCandidates(bucket, 50)).candidates.map((c) => c.id);
+    const ids = (await listCandidates(store, 50)).candidates.map((c) => c.id);
 
     expect(ids).toContain(normal.id);
     expect(ids).not.toContain(raw.id);
@@ -109,7 +101,7 @@ describe('the feed filter', () => {
 
   test('shows them only when explicitly asked', async () => {
     const { raw } = await seed();
-    const ids = (await listCandidates(bucket, 50, undefined, { includeRaw: true })).candidates.map(
+    const ids = (await listCandidates(store, 50, undefined, { includeRaw: true })).candidates.map(
       (c) => c.id
     );
     expect(ids).toContain(raw.id);
@@ -120,36 +112,36 @@ describe('the feed filter', () => {
     // the feed and reachable through any tag it happened to carry.
     const { raw, normal } = await seed();
 
-    const closed = await listTopicPosts(bucket, '日常', 50);
+    const closed = await listTopicPosts(store, '日常', 50);
     expect(closed.postIds).toContain(normal.id);
     expect(closed.postIds).not.toContain(raw.id);
 
-    const open = await listTopicPosts(bucket, '日常', 50, undefined, { includeRaw: true });
+    const open = await listTopicPosts(store, '日常', 50, undefined, { includeRaw: true });
     expect(open.postIds).toContain(raw.id);
   });
 
   test('counts what is there, honestly', async () => {
     await seed();
-    expect(await countRawPosts(bucket)).toBe(1);
+    expect(await countRawPosts(store)).toBe(1);
   });
 });
 
 describe('the account flag', () => {
   test('defaults off for a record written before the mode existed', async () => {
-    await createUser(bucket, NOW, 'u_a');
-    expect((await getUser(bucket, 'u_a'))?.violentMode).toBe(false);
+    await createUser(store, NOW, 'u_a');
+    expect((await getUser(store, 'u_a'))?.violentMode).toBe(false);
   });
 
   test('drives the ingest-side switch through the registry', async () => {
-    await createUser(bucket, NOW, 'u_a');
+    await createUser(store, NOW, 'u_a');
     // The cron asks this once per round instead of scanning every account.
-    expect(await anyViolentMode(bucket)).toBe(false);
+    expect(await anyViolentMode(store)).toBe(false);
 
-    await setViolentMode(bucket, 'u_a', true);
-    expect((await getUser(bucket, 'u_a'))?.violentMode).toBe(true);
-    expect(await anyViolentMode(bucket)).toBe(true);
+    await setViolentMode(store, 'u_a', true);
+    expect((await getUser(store, 'u_a'))?.violentMode).toBe(true);
+    expect(await anyViolentMode(store)).toBe(true);
 
-    await setViolentMode(bucket, 'u_a', false);
-    expect(await anyViolentMode(bucket)).toBe(false);
+    await setViolentMode(store, 'u_a', false);
+    expect(await anyViolentMode(store)).toBe(false);
   });
 });

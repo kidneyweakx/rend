@@ -1,87 +1,27 @@
-// Topic links: `topics/<topic>/<postId>` → a zero-byte object whose
-// customMetadata carries what the ranker and the directory need.
-//
-// The post id already starts with an inverted timestamp, so within one topic
-// R2's lexicographic listing is newest-first for free — same trick as the main
-// feed, no per-topic index object to keep in sync.
-//
-// The directory reads the whole `topics/` prefix in one list *without* a
-// delimiter and groups in memory. One call gives every topic and every link's
-// heat and timestamp, instead of one call per topic. It is bounded (see
-// `MAX_DIRECTORY_LIST_CALLS`) and reports `sampled: true` when it stopped early
-// — a directory that quietly truncated would be claiming to have counted things
-// it never read.
+// Topic links are relational metadata: requests group, sort, filter and page
+// them, so they live in D1 beside the post index rather than as R2 object keys.
+// `putPost` owns writes and post deletion cascades them; this module is the read
+// side only, which removes the old requirement that every caller remember a
+// second write or cleanup step.
 
 import type { PostCategory, TopicSummary } from '@repo/core';
 import { isPostCategory } from '@repo/core';
-
-export const TOPICS_PREFIX = 'topics/';
-
-/** 3 × 1000 links. Past that the directory says it sampled. */
-const MAX_DIRECTORY_LIST_CALLS = 3;
-
-export function topicPrefix(topic: string): string {
-  return `${TOPICS_PREFIX}${topic}/`;
-}
-
-export function topicLinkKey(topic: string, postId: string): string {
-  return `${topicPrefix(topic)}${postId}`;
-}
-
-/** `topics/宵夜/0821…-ab12` → `{ topic: '宵夜', postId: '0821…-ab12' }` */
-export function parseTopicLinkKey(key: string): { topic: string; postId: string } | null {
-  if (!key.startsWith(TOPICS_PREFIX)) return null;
-  const rest = key.slice(TOPICS_PREFIX.length);
-  const slash = rest.lastIndexOf('/');
-  if (slash <= 0 || slash === rest.length - 1) return null;
-  return { topic: rest.slice(0, slash), postId: rest.slice(slash + 1) };
-}
+import type { Store } from './store';
 
 export interface TopicLinkMeta {
   heat: number;
   category: PostCategory;
   createdAt: number;
-  /** 暴力模式 content — see `StoredPost.raw`. Absent on links written before it existed. */
+  /** 暴力模式 content — see `StoredPost.raw`. */
   raw?: boolean;
 }
 
-function readLinkMeta(meta: Record<string, string> | undefined): TopicLinkMeta | null {
-  if (!meta) return null;
-  const heat = Number.parseFloat(meta.h ?? '');
-  const createdAt = Number.parseInt(meta.t ?? '', 10);
-  const category = meta.c;
-  if (!isPostCategory(category)) return null;
-  if (!Number.isFinite(heat) || !Number.isFinite(createdAt)) return null;
-  return { heat, category, createdAt, raw: meta.r === '1' };
-}
-
-export async function linkTopics(
-  bucket: R2Bucket,
-  postId: string,
-  topics: readonly string[],
-  meta: TopicLinkMeta
-): Promise<void> {
-  const customMetadata: Record<string, string> = {
-    h: meta.heat.toFixed(3),
-    c: meta.category,
-    t: String(meta.createdAt),
-  };
-  // Carried onto the link too, so a topic page can drop uncooled posts from the
-  // same `list()` that ranks them — without this, 暴力模式 content would be
-  // hidden from the feed and reachable through any tag it happened to carry.
-  if (meta.raw) customMetadata.r = '1';
-  await Promise.all(
-    topics.map((topic) => bucket.put(topicLinkKey(topic, postId), '', { customMetadata }))
-  );
-}
-
-export async function unlinkTopics(
-  bucket: R2Bucket,
-  postId: string,
-  topics: readonly string[]
-): Promise<void> {
-  if (topics.length === 0) return;
-  await bucket.delete(topics.map((topic) => topicLinkKey(topic, postId)));
+interface TopicPostRow {
+  id: string;
+  category: string;
+  heat: number;
+  created_at: number;
+  raw: number;
 }
 
 export interface TopicPostWindow {
@@ -92,92 +32,110 @@ export interface TopicPostWindow {
 
 /** Newest-first post ids inside one topic, with the metadata needed to rank them. */
 export async function listTopicPosts(
-  bucket: R2Bucket,
+  store: Store,
   topic: string,
   wanted: number,
   cursor?: string,
   { includeRaw = false }: { includeRaw?: boolean } = {}
 ): Promise<TopicPostWindow> {
-  const listed: R2Objects = await bucket.list({
-    prefix: topicPrefix(topic),
-    limit: Math.min(1000, Math.max(1, wanted)),
-    cursor,
-    include: ['customMetadata'],
-  });
+  const { results } = await store.db
+    .prepare(
+      `SELECT p.id, p.category, p.heat, p.created_at, p.raw
+       FROM post_topics pt
+       JOIN posts p ON p.id = pt.post_id
+       WHERE pt.topic = ?1
+         AND p.hidden_at IS NULL
+         AND (?2 = 1 OR p.raw = 0)
+         AND (?3 IS NULL OR p.id > ?3)
+       ORDER BY p.id
+       LIMIT ?4`
+    )
+    .bind(topic, includeRaw ? 1 : 0, cursor ?? null, wanted)
+    .all<TopicPostRow>();
 
-  const postIds: string[] = [];
   const metas = new Map<string, TopicLinkMeta>();
-
-  for (const object of listed.objects) {
-    const parsed = parseTopicLinkKey(object.key);
-    const meta = readLinkMeta(object.customMetadata);
-    if (!parsed || !meta) continue;
-    // Default-deny, same as the feed's candidate scan.
-    if (meta.raw && !includeRaw) continue;
-    postIds.push(parsed.postId);
-    metas.set(parsed.postId, meta);
+  const postIds: string[] = [];
+  for (const row of results) {
+    if (!isPostCategory(row.category)) continue;
+    if (!Number.isFinite(row.heat) || !Number.isFinite(row.created_at)) continue;
+    postIds.push(row.id);
+    metas.set(row.id, {
+      heat: row.heat,
+      category: row.category,
+      createdAt: row.created_at,
+      raw: row.raw === 1,
+    });
   }
 
-  return { postIds, metas, nextCursor: listed.truncated ? listed.cursor : null };
+  return {
+    postIds,
+    nextCursor: results.length === wanted ? (results.at(-1)?.id ?? null) : null,
+    metas,
+  };
 }
 
 export interface TopicDirectory {
   summaries: TopicSummary[];
-  /** True when the scan stopped before reading every link. */
-  sampled: boolean;
+  /** D1 groups the complete table, so this is always false. */
+  sampled: false;
+}
+
+interface TopicSummaryRow {
+  name: string;
+  post_count: number;
+  heat_average: number;
+  last_post_at: number;
 }
 
 /**
- * Every topic, with softness computed from the links actually read.
+ * Every visible topic, sorted by softness and never by volume.
  *
- * Sorted by softness descending, then by recency — deliberately never by post
- * count. See the note at the top of `packages/core/src/topics.ts`.
+ * `includeRaw` is default-deny for the same reason as every other 暴力模式
+ * read path: forgetting to opt in may hide content, but can never leak it.
  */
-export async function readTopicDirectory(bucket: R2Bucket): Promise<TopicDirectory> {
-  const counts = new Map<string, { posts: number; heatSum: number; lastPostAt: number }>();
-  let cursor: string | undefined;
-  let calls = 0;
-  let sampled = false;
+export async function readTopicDirectory(
+  store: Store,
+  { includeRaw = false }: { includeRaw?: boolean } = {}
+): Promise<TopicDirectory> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT pt.topic AS name,
+              COUNT(*) AS post_count,
+              AVG(p.heat) AS heat_average,
+              MAX(p.created_at) AS last_post_at
+       FROM post_topics pt
+       JOIN posts p ON p.id = pt.post_id
+       WHERE p.hidden_at IS NULL
+         AND (?1 = 1 OR p.raw = 0)
+       GROUP BY pt.topic`
+    )
+    .bind(includeRaw ? 1 : 0)
+    .all<TopicSummaryRow>();
 
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: TOPICS_PREFIX,
-      limit: 1000,
-      cursor,
-      include: ['customMetadata'],
-    });
-    calls += 1;
-
-    for (const object of listed.objects) {
-      const parsed = parseTopicLinkKey(object.key);
-      const meta = readLinkMeta(object.customMetadata);
-      if (!parsed || !meta) continue;
-
-      const entry = counts.get(parsed.topic) ?? { posts: 0, heatSum: 0, lastPostAt: 0 };
-      entry.posts += 1;
-      entry.heatSum += meta.heat;
-      entry.lastPostAt = Math.max(entry.lastPostAt, meta.createdAt);
-      counts.set(parsed.topic, entry);
-    }
-
-    cursor = listed.truncated ? listed.cursor : undefined;
-    if (cursor && calls >= MAX_DIRECTORY_LIST_CALLS) {
-      sampled = true;
-      break;
-    }
-  } while (cursor);
-
-  const summaries: TopicSummary[] = [...counts.entries()].map(([name, entry]) => ({
-    name,
-    postCount: entry.posts,
-    sampled,
-    softness: Math.round((1 - entry.heatSum / entry.posts) * 1000) / 1000,
-    lastPostAt: entry.lastPostAt,
+  const summaries: TopicSummary[] = results.map((row) => ({
+    name: row.name,
+    postCount: row.post_count,
+    sampled: false,
+    softness: Math.round((1 - row.heat_average) * 1000) / 1000,
+    lastPostAt: row.last_post_at,
   }));
 
   summaries.sort(
     (a, b) => b.softness - a.softness || b.lastPostAt - a.lastPostAt || a.name.localeCompare(b.name)
   );
+  return { summaries, sampled: false };
+}
 
-  return { summaries, sampled };
+/** Topic links that disappear when this author's posts are deleted. */
+export async function countAuthorTopicLinks(store: Store, userId: string): Promise<number> {
+  const row = await store.db
+    .prepare(
+      `SELECT COUNT(*) AS n
+       FROM post_topics pt
+       JOIN posts p ON p.id = pt.post_id
+       WHERE p.author_id = ?`
+    )
+    .bind(userId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }

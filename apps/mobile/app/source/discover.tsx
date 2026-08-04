@@ -9,19 +9,28 @@ import { IconSize, Radius, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { fetchDirectory } from '../../libs/api/xrend';
+import { useSession } from '../../libs/auth/use-session';
 import { useT } from '../../libs/i18n';
 
 /**
- * Which fediverse software to show. Slugs are FediDB's own.
+ * Only slugs FediDB actually answers for.
  *
- * Not an endorsement list and not exhaustive — three big ones plus "all",
- * because the filter exists to narrow a list of thousands, not to rank them.
+ * Their `?software=` parameter is not uniform: `mastodon`, `pleroma` and
+ * `lemmy` return a page, while `misskey` and `peertube` are rejected — 422 for
+ * a JSON request, 302 to the API root for a browser-ish one. Consistently, and
+ * not because of rate limiting (`x-ratelimit-remaining` was 29 of 30 when
+ * tested on 2026-08-04). So Misskey is deliberately absent rather than
+ * forgotten. Do not add it back without checking that it answers.
+ *
+ * Nothing is lost by leaving one out: unfiltered is sorted by user count and
+ * Misskey instances are near the top of it, and a domain somebody already knows
+ * goes through the add screen, which asks that server itself.
  */
 const SOFTWARE: { slug: string | null; label: string }[] = [
   { slug: null, label: 'directory.filter.all' },
   { slug: 'mastodon', label: 'Mastodon' },
-  { slug: 'misskey', label: 'Misskey' },
   { slug: 'pleroma', label: 'Pleroma' },
+  { slug: 'lemmy', label: 'Lemmy' },
 ];
 
 /**
@@ -41,6 +50,7 @@ export default function DiscoverScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
+  const session = useSession();
 
   const [servers, setServers] = useState<DirectoryServer[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -149,8 +159,15 @@ export default function DiscoverScreen() {
               <ServerCard
                 key={server.domain}
                 server={server}
+                // Adding needs an account, and `source/add` does not exist
+                // without one — pushing it for a guest was a tap that did
+                // nothing at all, which is the worst version of a locked door.
                 onPress={() =>
-                  router.push(`/source/add?host=${encodeURIComponent(server.domain)}`)
+                  router.push(
+                    session
+                      ? `/source/add?host=${encodeURIComponent(server.domain)}`
+                      : '/sign-in'
+                  )
                 }
               />
             ))}

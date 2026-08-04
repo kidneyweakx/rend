@@ -1,3 +1,4 @@
+import { storeFor } from '../storage/store';
 import {
   CreatePostInputSchema,
   ReactInputSchema,
@@ -23,16 +24,16 @@ import { getLink } from '../storage/links';
 import { limitPostWrites, limitReactions } from '../middleware/rate-limit';
 import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
-import { createPostId, deletePost, getPost, getPosts, listAuthorPosts, putPost } from '../storage/posts';
-import type { StoredPost } from '../storage/posts';
 import {
-  deleteReactionsFor,
-  readReactions,
-  readReactionsFor,
-  setReaction,
-} from '../storage/reactions';
-import { deleteReportsFor } from '../storage/moderation';
-import { linkTopics, unlinkTopics } from '../storage/topics';
+  createPostId,
+  deletePost,
+  getPost,
+  getPostsForViewer,
+  listAuthorPosts,
+  putPost,
+} from '../storage/posts';
+import type { StoredPost } from '../storage/posts';
+import { readReactions, setReaction } from '../storage/reactions';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
@@ -60,7 +61,7 @@ async function crossPost(
     const host = normalizeHost(raw);
     if (!isHost(host)) continue;
 
-    const link = await getLink(env.XREND_BUCKET, userId, host);
+    const link = await getLink(storeFor(env), userId, host);
     if (!link) continue;
 
     // The xrend post id as the idempotency key: a retry of the same post is the
@@ -130,19 +131,14 @@ postRoutes.post('/', limitPostWrites, validate('json', CreatePostInputSchema), a
     remote: null,
   };
 
-  await putPost(c.env.XREND_BUCKET, post);
-  await linkTopics(c.env.XREND_BUCKET, post.id, topics, {
-    heat: post.heat.score,
-    category: post.category,
-    createdAt,
-  });
+  await putPost(storeFor(c.env), post);
 
   // Federate after responding. A Mastodon inbox that takes four seconds must not
   // make posting take four seconds.
   const config = fediverseConfig(c.env);
   if (config) {
     c.executionCtx.waitUntil(
-      deliverToFollowers(c.env.XREND_BUCKET, config, post.authorId, noteActivity(config, post))
+      deliverToFollowers(storeFor(c.env), config, post.authorId, noteActivity(config, post))
     );
   }
 
@@ -179,20 +175,16 @@ const MinePageWireSchema = v.object({
  */
 postRoutes.get('/mine', validate('query', MinePageWireSchema), async (c) => {
   const { cursor, limit = 20 } = c.req.valid('query');
-  const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
 
-  const window = await listAuthorPosts(bucket, c.var.userId, limit, cursor);
-  // A link whose post is gone resolves to nothing and `getPosts` drops it. That
-  // is the only inconsistency this layout allows, and it is the harmless one.
-  const posts = await getPosts(bucket, window.postIds);
-  const reactions = await readReactionsFor(
-    bucket,
-    posts.map((post) => post.id),
-    c.var.userId
-  );
+  const window = await listAuthorPosts(store, c.var.userId, limit, cursor);
+  // A row whose body is gone resolves to nothing and is dropped rather than
+  // rendered blank. That is the only inconsistency this layout allows, and it
+  // is the harmless one.
+  const page = await getPostsForViewer(store, window.postIds, c.var.userId);
 
   const body: AuthoredPostsResponse = {
-    posts: posts.map((post) => toWirePost(post, reactions.get(post.id))),
+    posts: page.map(({ post, reactions }) => toWirePost(post, reactions)),
     nextCursor: window.nextCursor,
     generatedAt: Date.now(),
   };
@@ -203,10 +195,10 @@ postRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.XREND_BUCKET, id);
+  const post = await getPost(storeFor(c.env), id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
 
-  const reactions = await readReactions(c.env.XREND_BUCKET, id, c.var.userId);
+  const reactions = await readReactions(storeFor(c.env), id, c.var.userId);
   return c.json(toWirePost(post, reactions));
 });
 
@@ -214,26 +206,21 @@ postRoutes.delete('/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.XREND_BUCKET, id);
+  const post = await getPost(storeFor(c.env), id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
   if (post.authorId !== c.var.userId) throw forbidden('只能刪自己的貼文。');
 
-  // Satellite records first, body last. If cleanup fails halfway the post is
-  // still there, so retrying the delete finds it and picks up where it stopped —
-  // deleting the body first would 404 the retry and orphan the leftovers.
-  await deleteReactionsFor(c.env.XREND_BUCKET, id);
-  // Reports outlive the thing they were about otherwise — nothing reads them
-  // once the post is gone, so they are pure accumulation in the bucket.
-  await deleteReportsFor(c.env.XREND_BUCKET, id);
-  await unlinkTopics(c.env.XREND_BUCKET, id, post.topics);
-  await deletePost(c.env.XREND_BUCKET, post);
+  // The row goes first and its reactions, reports and topic links cascade in
+  // the same D1 transaction. `deletePost` removes the R2 body second, so an
+  // interrupted delete can only leave an invisible archive orphan.
+  await deletePost(storeFor(c.env), post);
 
   // Tell the servers that received it. A delete that only happens locally leaves
   // the post live on every instance that copied it.
   const config = fediverseConfig(c.env);
   if (config && !post.remote) {
     c.executionCtx.waitUntil(
-      deliverToFollowers(c.env.XREND_BUCKET, config, post.authorId, deleteActivity(config, post))
+      deliverToFollowers(storeFor(c.env), config, post.authorId, deleteActivity(config, post))
     );
   }
 
@@ -248,10 +235,10 @@ postRoutes.put('/:id/reaction', limitReactions, validate('json', ReactInputSchem
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.XREND_BUCKET, id);
+  const post = await getPost(storeFor(c.env), id);
   if (!post) throw notFound('這篇貼文已經飄走了。');
 
-  await setReaction(c.env.XREND_BUCKET, id, c.var.userId, c.req.valid('json').kind);
-  const reactions = await readReactions(c.env.XREND_BUCKET, id, c.var.userId);
+  await setReaction(storeFor(c.env), id, c.var.userId, c.req.valid('json').kind);
+  const reactions = await readReactions(storeFor(c.env), id, c.var.userId);
   return c.json(toWirePost(post, reactions));
 });

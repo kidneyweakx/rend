@@ -1,3 +1,4 @@
+import { storeFor } from '../storage/store';
 import {
   AUTO_HIDE_REPORT_THRESHOLD,
   CreateReportInputSchema,
@@ -13,12 +14,11 @@ import { requireSession } from '../session';
 import { isPostId } from '../storage/keys';
 import {
   blockUser,
-  countReporters,
   listBlocks,
-  putReport,
+  putReportAndMaybeHide,
   unblockUser,
 } from '../storage/moderation';
-import { getPost, hidePost } from '../storage/posts';
+import { getPost } from '../storage/posts';
 import { validate } from './validate';
 
 export const moderationRoutes = new Hono<AppBindings>();
@@ -49,28 +49,29 @@ moderationRoutes.post(
     const { postId, reason, note } = c.req.valid('json');
     if (!isPostId(postId)) throw badRequest('That is not a post id.');
 
-    const bucket = c.env.XREND_BUCKET;
-    const post = await getPost(bucket, postId);
+    const store = storeFor(c.env);
+    const post = await getPost(store, postId);
     if (!post) throw notFound('這篇貼文已經飄走了。');
 
     const now = Date.now();
-    await putReport(bucket, {
-      postId,
-      reporterId: c.var.userId,
-      reason,
-      note: note ?? null,
-      createdAt: now,
-    });
-
-    const reporters = await countReporters(bucket, postId);
-    const shouldHide = reporters >= AUTO_HIDE_REPORT_THRESHOLD;
-    if (shouldHide && !post.hiddenAt) await hidePost(bucket, post, now);
+    const hidden = await putReportAndMaybeHide(
+      store,
+      {
+        postId,
+        reporterId: c.var.userId,
+        reason,
+        note: note ?? null,
+        createdAt: now,
+      },
+      AUTO_HIDE_REPORT_THRESHOLD,
+      now
+    );
 
     // `hidden` is the real state, not a reassurance. Telling someone their
     // report "worked" when it was the first of three would be a placebo.
     const body: ReportResult = {
       reported: true,
-      hidden: shouldHide || post.hiddenAt !== null,
+      hidden,
     };
     return c.json(body, 201);
   }
@@ -88,12 +89,12 @@ moderationRoutes.put('/blocks/:userId', async (c) => {
   if (!blockedId) throw badRequest('That is not a user id.');
   if (blockedId === c.var.userId) throw badRequest('你沒辦法封鎖你自己。');
 
-  await blockUser(c.env.XREND_BUCKET, c.var.userId, blockedId, Date.now());
+  await blockUser(storeFor(c.env), c.var.userId, blockedId, Date.now());
   return c.body(null, 204);
 });
 
 moderationRoutes.delete('/blocks/:userId', async (c) => {
-  await unblockUser(c.env.XREND_BUCKET, c.var.userId, decodeURIComponent(c.req.param('userId')));
+  await unblockUser(storeFor(c.env), c.var.userId, decodeURIComponent(c.req.param('userId')));
   return c.body(null, 204);
 });
 
@@ -109,7 +110,7 @@ function displayHandle(userId: string): string {
 }
 
 moderationRoutes.get('/blocks', async (c) => {
-  const blocks = await listBlocks(c.env.XREND_BUCKET, c.var.userId);
+  const blocks = await listBlocks(storeFor(c.env), c.var.userId);
   const body: BlockList = {
     blocked: blocks.map((block) => ({
       userId: block.blockedId,

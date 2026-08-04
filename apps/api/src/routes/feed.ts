@@ -1,3 +1,4 @@
+import { storeFor } from '../storage/store';
 import { feedModeAt } from '@repo/core';
 import type { FeedResponse } from '@repo/core';
 import { Hono } from 'hono';
@@ -6,9 +7,7 @@ import type { AppBindings } from '../env';
 import { recommend } from '../rank/recommend';
 import { limitFeedReads } from '../middleware/rate-limit';
 import { optionalSession } from '../session';
-import { getPosts, listCandidates } from '../storage/posts';
-import { readReactionsFor } from '../storage/reactions';
-import { blockedIdsFor } from '../storage/moderation';
+import { getPostsForViewer, listCandidates } from '../storage/posts';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
@@ -57,37 +56,34 @@ function parseExclude(raw: string | undefined): Set<string> {
  */
 feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
   const { cursor, limit = 20, exclude } = c.req.valid('query');
-  const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
   const now = new Date();
   const mode = feedModeAt(now);
 
-  const [window, blockedAuthors] = await Promise.all([
-    listCandidates(bucket, limit * CANDIDATES_PER_PAGE, cursor, {
-      includeRaw: c.var.violentMode,
-    }),
-    blockedIdsFor(bucket, c.var.viewerId),
-  ]);
+  // Two queries, zero R2 operations. Blocks are a subquery on the first and
+  // reactions an aggregate on the second — both used to be one `list()` each,
+  // the second one *per post*. See spec.md §2.4.
+  const window = await listCandidates(store, limit * CANDIDATES_PER_PAGE, cursor, {
+    includeRaw: c.var.violentMode,
+    viewerId: c.var.viewerId,
+  });
 
   const ranked = recommend(window.candidates, {
     now: now.getTime(),
     mode,
     limit,
     exclude: parseExclude(exclude),
-    blockedAuthors,
   });
 
-  const posts = await getPosts(
-    bucket,
-    ranked.map((candidate) => candidate.id)
-  );
-  const reactions = await readReactionsFor(
-    bucket,
-    posts.map((post) => post.id),
-    c.var.viewerId
+  const page = await getPostsForViewer(
+    store,
+    ranked.map((candidate) => candidate.id),
+    c.var.viewerId,
+    { publicView: true, includeRaw: c.var.violentMode }
   );
 
   const body: FeedResponse = {
-    posts: posts.map((post) => toWirePost(post, reactions.get(post.id))),
+    posts: page.map(({ post, reactions }) => toWirePost(post, reactions)),
     nextCursor: window.nextCursor,
     mode,
     ranker: 'rules',

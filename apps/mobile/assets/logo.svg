@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <!-- The xrend mark, on its own and in one colour.
+       Three rounded strokes in savori's weight and radius: stem, bowl, leg. An
+       R rather than an X because 「軟」 is what the name means and R is the
+       letter people will look for.
+       The bowl is deliberately tall — at savori's stroke weight a shorter one
+       closes the counter into a slit that fills in at icon sizes.
+       `currentColor` so a caller can tint it, the same way savori's
+       logo-icon.svg is used. -->
+  <g transform="translate(-13 -18)" fill="none" stroke="currentColor"
+     stroke-width="124" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M350,280 L570,280 A130,130 0 0 1 570,540 L350,540"/>
+    <path d="M350,280 L350,780"/>
+    <path d="M452,540 L700,780"/>
+  </g>
+</svg>

@@ -1,28 +1,14 @@
 // Accounts on other servers that a xrend account can publish as.
 //
-//   links/<userId>/<host>.json   the access token, plus who it belongs to
-//   oauth/apps/<host>.json       xrend's OAuth client on that server
-//   oauth/state/<state>.json     one in-flight authorization, one-time use
-//
-// The tokens here are the only third-party credentials xrend holds, and they
-// are write-only by scope (`write:statuses`). Two consequences worth stating:
-// they never appear in a response — `LinkedAccountSchema` has no field that
-// could carry one — and unlinking deletes rather than deactivates, because a
-// stored token nobody can see is worse than no feature.
+// These rows contain the only third-party credentials xrend holds. They are
+// server-only: no wire type has a token or client-secret field. D1 is the right
+// boundary because links are listed/deleted by account and OAuth state must be
+// consumed atomically; none of these values is ever exposed as public content.
 
 import type { LinkedAccount } from '@repo/core';
 import type { RegisteredApp } from '../links/mastodon';
+import type { Store } from './store';
 
-const LINKS_PREFIX = 'links/';
-const APPS_PREFIX = 'oauth/apps/';
-const STATE_PREFIX = 'oauth/state/';
-
-/**
- * How long an authorization may sit half-finished.
- *
- * Same shape and the same reasoning as the passkey challenges: short, single
- * use, and consumed even when expired so the key cannot be probed repeatedly.
- */
 const STATE_TTL_MS = 10 * 60 * 1000;
 
 export interface StoredLink {
@@ -33,116 +19,160 @@ export interface StoredLink {
   linkedAt: number;
 }
 
-interface StoredState {
-  userId: string;
-  host: string;
-  expiresAt: number;
-}
-
-function linkKey(userId: string, host: string): string {
-  return `${LINKS_PREFIX}${userId}/${host}.json`;
-}
-
-function linkPrefix(userId: string): string {
-  return `${LINKS_PREFIX}${userId}/`;
-}
-
-function appKey(host: string): string {
-  return `${APPS_PREFIX}${host}.json`;
-}
-
-function stateKey(state: string): string {
-  return `${STATE_PREFIX}${state}.json`;
-}
-
 /** Never leaves the Worker with the token attached. */
 export function toWireLink(link: StoredLink): LinkedAccount {
   return { host: link.host, handle: link.handle, name: link.name, linkedAt: link.linkedAt };
 }
 
+interface LinkRow {
+  host: string;
+  handle: string;
+  name: string | null;
+  access_token: string;
+  linked_at: number;
+}
+
+function linkFrom(row: LinkRow): StoredLink {
+  return {
+    host: row.host,
+    handle: row.handle,
+    name: row.name,
+    accessToken: row.access_token,
+    linkedAt: row.linked_at,
+  };
+}
+
 export async function getLink(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   host: string
 ): Promise<StoredLink | null> {
-  const object = await bucket.get(linkKey(userId, host));
-  return object ? ((await object.json()) as StoredLink) : null;
+  const row = await store.db
+    .prepare(
+      `SELECT host, handle, name, access_token, linked_at
+       FROM linked_accounts WHERE user_id = ? AND host = ?`
+    )
+    .bind(userId, host)
+    .first<LinkRow>();
+  return row ? linkFrom(row) : null;
 }
 
-export async function putLink(bucket: R2Bucket, userId: string, link: StoredLink): Promise<void> {
-  await bucket.put(linkKey(userId, link.host), JSON.stringify(link), {
-    httpMetadata: { contentType: 'application/json' },
-  });
+export async function putLink(store: Store, userId: string, link: StoredLink): Promise<void> {
+  await store.db
+    .prepare(
+      `INSERT INTO linked_accounts
+         (user_id, host, handle, name, access_token, linked_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, host) DO UPDATE SET
+         handle = excluded.handle,
+         name = excluded.name,
+         access_token = excluded.access_token,
+         linked_at = excluded.linked_at`
+    )
+    .bind(userId, link.host, link.handle, link.name, link.accessToken, link.linkedAt)
+    .run();
 }
 
-export async function deleteLink(bucket: R2Bucket, userId: string, host: string): Promise<void> {
-  await bucket.delete(linkKey(userId, host));
+export async function deleteLink(store: Store, userId: string, host: string): Promise<void> {
+  await store.db
+    .prepare('DELETE FROM linked_accounts WHERE user_id = ? AND host = ?')
+    .bind(userId, host)
+    .run();
 }
 
-export async function listLinks(bucket: R2Bucket, userId: string): Promise<StoredLink[]> {
-  const listed = await bucket.list({ prefix: linkPrefix(userId), limit: 50 });
-  const loaded = await Promise.all(
-    listed.objects.map(async (object) => {
-      const body = await bucket.get(object.key);
-      return body ? ((await body.json()) as StoredLink) : null;
-    })
-  );
-  return loaded.filter((link): link is StoredLink => link !== null);
+export async function listLinks(store: Store, userId: string): Promise<StoredLink[]> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT host, handle, name, access_token, linked_at
+       FROM linked_accounts
+       WHERE user_id = ?
+       ORDER BY linked_at DESC, host`
+    )
+    .bind(userId)
+    .all<LinkRow>();
+  return results.map(linkFrom);
 }
 
-/** Drop every link one account holds. For account deletion. */
-export async function forgetLinks(
-  bucket: R2Bucket,
-  userId: string
-): Promise<{ count: number; truncated: boolean }> {
-  const listed = await bucket.list({ prefix: linkPrefix(userId), limit: 1000 });
-  for (const object of listed.objects) await bucket.delete(object.key);
-  return { count: listed.objects.length, truncated: listed.truncated };
+/** Account deletion. D1 has no scan page to truncate. */
+export async function forgetLinks(store: Store, userId: string): Promise<number> {
+  const result = await store.db
+    .prepare('DELETE FROM linked_accounts WHERE user_id = ?')
+    .bind(userId)
+    .run();
+  return result.meta.changes ?? 0;
 }
 
-export async function getApp(bucket: R2Bucket, host: string): Promise<RegisteredApp | null> {
-  const object = await bucket.get(appKey(host));
-  return object ? ((await object.json()) as RegisteredApp) : null;
+interface AppRow {
+  client_id: string;
+  client_secret: string;
+  redirect_uri: string;
 }
 
-export async function putApp(bucket: R2Bucket, host: string, app: RegisteredApp): Promise<void> {
-  await bucket.put(appKey(host), JSON.stringify(app), {
-    httpMetadata: { contentType: 'application/json' },
-  });
+export async function getApp(store: Store, host: string): Promise<RegisteredApp | null> {
+  const row = await store.db
+    .prepare(
+      `SELECT client_id, client_secret, redirect_uri
+       FROM oauth_apps WHERE host = ?`
+    )
+    .bind(host)
+    .first<AppRow>();
+  return row
+    ? { clientId: row.client_id, clientSecret: row.client_secret, redirectUri: row.redirect_uri }
+    : null;
+}
+
+export async function putApp(
+  store: Store,
+  host: string,
+  app: RegisteredApp
+): Promise<void> {
+  await store.db
+    .prepare(
+      `INSERT INTO oauth_apps (host, client_id, client_secret, redirect_uri)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (host) DO UPDATE SET
+         client_id = excluded.client_id,
+         client_secret = excluded.client_secret,
+         redirect_uri = excluded.redirect_uri`
+    )
+    .bind(host, app.clientId, app.clientSecret, app.redirectUri)
+    .run();
 }
 
 export async function createState(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   host: string,
   now: number
 ): Promise<string> {
   const state = crypto.randomUUID().replace(/-/g, '');
-  const record: StoredState = { userId, host, expiresAt: now + STATE_TTL_MS };
-  await bucket.put(stateKey(state), JSON.stringify(record), {
-    httpMetadata: { contentType: 'application/json' },
-  });
+  await store.db
+    .prepare('INSERT INTO oauth_states (state, user_id, host, expires_at) VALUES (?, ?, ?, ?)')
+    .bind(state, userId, host, now + STATE_TTL_MS)
+    .run();
   return state;
 }
 
 /**
- * Read a state and burn it, whatever the outcome.
+ * Burn state and return it in one statement.
  *
- * Deleted even when expired, so a caller cannot keep testing the same key —
- * and single use is what makes the state actually bind the callback to the
- * request that started it rather than just decorating the URL.
+ * `get` followed by `delete` lets two simultaneous callbacks both observe the
+ * row before either deletion lands. `DELETE … RETURNING` gives exactly one of
+ * them ownership; expiry is checked only after the row is irreversibly gone.
  */
 export async function consumeState(
-  bucket: R2Bucket,
+  store: Store,
   state: string,
   now: number
 ): Promise<{ userId: string; host: string } | null> {
-  const object = await bucket.get(stateKey(state));
-  if (!object) return null;
+  const consumed = await store.db
+    .prepare(
+      `DELETE FROM oauth_states WHERE state = ?
+       RETURNING user_id, host, expires_at`
+    )
+    .bind(state)
+    .first<{ user_id: string; host: string; expires_at: number }>();
 
-  const record = (await object.json()) as StoredState;
-  await bucket.delete(stateKey(state));
-
-  if (!record.expiresAt || record.expiresAt < now) return null;
-  return { userId: record.userId, host: record.host };
+  if (!consumed || consumed.expires_at < now) return null;
+  return { userId: consumed.user_id, host: consumed.host };
 }

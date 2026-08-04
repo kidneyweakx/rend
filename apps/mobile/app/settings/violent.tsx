@@ -85,8 +85,9 @@ export default function ViolentModeScreen() {
           </ThemedText>
         ) : null}
 
-        {/* Only after a real count came back. Three states, no invented number:
-            a total, "none yet", or "we only scanned part of it". */}
+        {/* Only after a real count came back. The nullable branch remains for
+            compatibility with older servers; D1-backed servers return an exact
+            total, including zero. */}
         {counted && violentMode ? (
           <ThemedText variant="captionSmall" tone="tertiary">
             {rawPosts === null

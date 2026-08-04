@@ -17,7 +17,7 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { fetchTopics, search } from '../../libs/api/xrend';
-import { useT } from '../../libs/i18n';
+import { useI18n } from '../../libs/i18n';
 import { useShowOriginals } from '../../libs/prefs';
 
 const DEBOUNCE_MS = 300;
@@ -30,7 +30,7 @@ const DEBOUNCE_MS = 300;
  * header says so. Nothing here is ranked by post count or reactions.
  */
 export default function SearchScreen() {
-  const t = useT();
+  const { language, t } = useI18n();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const [showOriginals] = useShowOriginals();
@@ -185,12 +185,17 @@ export default function SearchScreen() {
               ))
             )}
 
-            {/* Search reads a bounded window. Saying so is the difference between
-                "nothing matched" and "nothing matched in what we looked at". */}
+            {/* D1 searches every body in its bounded hot window. Saying where
+                that window begins is the difference between "nothing matched"
+                and "nothing matched in what we actually retain here". */}
             <ThemedText variant="captionSmall" tone="tertiary">
-              {results.scanTruncated
-                ? t('search.boundedMore', { count: results.scanned })
-                : t('search.bounded', { count: results.scanned })}
+              {results.coveredSince === null
+                ? t('search.coverage.empty')
+                : t('search.coverage.since', {
+                    date: new Date(results.coveredSince).toLocaleDateString(
+                      language === 'zh-Hant' ? 'zh-TW' : 'en-US'
+                    ),
+                  })}
             </ThemedText>
           </View>
         ) : !trimmed ? (

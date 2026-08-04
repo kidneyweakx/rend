@@ -11,15 +11,18 @@ import { feedRoutes } from '../src/routes/feed';
 import { searchRoutes } from '../src/routes/search';
 import { topicRoutes } from '../src/routes/topics';
 import { issueToken, optionalSession } from '../src/session';
-import { userKey } from '../src/storage/keys';
-import { bumpTokenEpoch, createUser } from '../src/storage/users';
-import { createFakeBucket } from './fake-bucket';
+import { bumpTokenEpoch, createUser, deleteUser } from '../src/storage/users';
+import { createFakeStore } from './fake-d1';
 
-const env = (overrides: Partial<Env> = {}): Env => ({
-  XREND_BUCKET: createFakeBucket(),
-  SESSION_SECRET: 'test-secret',
-  ...overrides,
-});
+const env = (overrides: Partial<Env> = {}): Env => {
+  const store = createFakeStore();
+  return {
+    XREND_BUCKET: store.bucket,
+    XREND_DB: store.db,
+    SESSION_SECRET: 'test-secret',
+    ...overrides,
+  };
+};
 
 function createApiApp(): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
@@ -66,8 +69,8 @@ describe('guest reads', () => {
   });
 
   test('a valid token still identifies the viewer', async () => {
-    const bucket = createFakeBucket();
-    const user = await createUser(bucket, Date.now());
+    const store = createFakeStore();
+    const user = await createUser(store, Date.now());
     const token = await issueToken('test-secret', user.id, user.tokenEpoch);
 
     const app = createApiApp();
@@ -77,7 +80,7 @@ describe('guest reads', () => {
     const response = await app.request(
       '/who',
       { method: 'GET', headers: { authorization: `Bearer ${token}` } },
-      env({ XREND_BUCKET: bucket })
+      env({ XREND_BUCKET: store.bucket, XREND_DB: store.db })
     );
     expect((await response.json()) as unknown).toEqual({ viewerId: user.id });
   });
@@ -99,10 +102,10 @@ describe('guest reads', () => {
   });
 
   test('a token for a deleted account is rejected, not downgraded to guest', async () => {
-    const bucket = createFakeBucket();
-    const user = await createUser(bucket, Date.now());
+    const store = createFakeStore();
+    const user = await createUser(store, Date.now());
     const token = await issueToken('test-secret', user.id, user.tokenEpoch);
-    await bucket.delete(userKey(user.id));
+    await deleteUser(store, user.id);
 
     const app = createApiApp();
     app.use('*', optionalSession);
@@ -111,18 +114,18 @@ describe('guest reads', () => {
     const response = await app.request(
       '/who',
       { method: 'GET', headers: { authorization: `Bearer ${token}` } },
-      env({ XREND_BUCKET: bucket })
+      env({ XREND_BUCKET: store.bucket, XREND_DB: store.db })
     );
     expect(response.status).toBe(401);
   });
 
   test('a token revoked by 登出其他裝置 is rejected, not downgraded to guest', async () => {
-    const bucket = createFakeBucket();
-    const user = await createUser(bucket, Date.now());
+    const store = createFakeStore();
+    const user = await createUser(store, Date.now());
     const token = await issueToken('test-secret', user.id, user.tokenEpoch);
 
     // Sign out everywhere: the stored epoch moves on, so the token above is spent.
-    await bumpTokenEpoch(bucket, user.id);
+    await bumpTokenEpoch(store, user.id);
 
     const app = createApiApp();
     app.use('*', optionalSession);
@@ -131,7 +134,7 @@ describe('guest reads', () => {
     const response = await app.request(
       '/who',
       { method: 'GET', headers: { authorization: `Bearer ${token}` } },
-      env({ XREND_BUCKET: bucket })
+      env({ XREND_BUCKET: store.bucket, XREND_DB: store.db })
     );
     expect(response.status).toBe(401);
   });

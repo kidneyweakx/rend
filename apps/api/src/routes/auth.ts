@@ -8,6 +8,7 @@
 // is what makes a new phone survivable. Revoking is allowed until only one is
 // left; removing the last one would lock the account away forever.
 
+import { storeFor } from '../storage/store';
 import {
   AppleLoginInputSchema,
   PasskeyLoginInputSchema,
@@ -76,7 +77,7 @@ async function currentUserId(env: Env, authorization: string | undefined): Promi
   const claims = await verifyToken(env.SESSION_SECRET, token);
   if (!claims) return null;
 
-  const user = await getUser(env.XREND_BUCKET, claims.userId);
+  const user = await getUser(storeFor(env), claims.userId);
   return user && user.tokenEpoch === claims.tokenEpoch ? claims.userId : null;
 }
 
@@ -89,7 +90,7 @@ async function sessionFor(env: Env, userId: string): Promise<Session> {
   // Every ceremony that reaches here has already written the account, so the
   // record is there to read. Defaulting to 0 rather than throwing would mint a
   // token that `requireSession` then rejects on the very next request.
-  const user = await getUser(env.XREND_BUCKET, userId);
+  const user = await getUser(storeFor(env), userId);
   if (!user) throw new Error(`sessionFor(${userId}) ran before the account was written.`);
 
   return {
@@ -149,8 +150,8 @@ authRoutes.post(
     const now = Date.now();
     // Created only now that a real authenticator has answered — an abandoned
     // ceremony leaves nothing behind.
-    if (!(await getUser(c.env.XREND_BUCKET, stored.userId))) {
-      await createUser(c.env.XREND_BUCKET, now, stored.userId);
+    if (!(await getUser(storeFor(c.env), stored.userId))) {
+      await createUser(storeFor(c.env), now, stored.userId);
     }
 
     await putPasskey(c.env.XREND_BUCKET, {
@@ -211,6 +212,7 @@ authRoutes.post('/apple', validate('json', AppleLoginInputSchema), async (c) => 
   if (!identity) throw REJECTED();
 
   const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
   const now = Date.now();
   const linked = await getAppleLink(bucket, identity.subject);
   const signedInAs = await currentUserId(c.env, c.req.header('authorization'));
@@ -222,7 +224,7 @@ authRoutes.post('/apple', validate('json', AppleLoginInputSchema), async (c) => 
   }
 
   const userId = linked ?? signedInAs ?? `u_${crypto.randomUUID()}`;
-  if (!(await getUser(bucket, userId))) await createUser(bucket, now, userId);
+  if (!(await getUser(store, userId))) await createUser(store, now, userId);
   if (!linked) await putAppleLink(bucket, identity.subject, userId, now);
 
   return c.json(await sessionFor(c.env, userId), linked ? 200 : 201);
@@ -256,8 +258,8 @@ authRoutes.post('/dev', async (c) => {
   const slot = typeof body.as === 'string' && body.as.trim() ? body.as.trim() : 'default';
   const userId = await devUserId(slot);
 
-  if (!(await getUser(c.env.XREND_BUCKET, userId))) {
-    await createUser(c.env.XREND_BUCKET, Date.now(), userId);
+  if (!(await getUser(storeFor(c.env), userId))) {
+    await createUser(storeFor(c.env), Date.now(), userId);
   }
   return c.json(await sessionFor(c.env, userId));
 });

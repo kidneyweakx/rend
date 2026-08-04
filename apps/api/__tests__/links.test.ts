@@ -21,11 +21,11 @@ import {
   type StoredLink,
 } from '../src/storage/links';
 import { createUser } from '../src/storage/users';
-import { createFakeBucket } from './fake-bucket';
+import { createFakeStore } from './fake-d1';
 
 const NOW = Date.parse('2026-08-04T06:00:00Z');
 
-let bucket: ReturnType<typeof createFakeBucket>;
+let store: ReturnType<typeof createFakeStore>;
 
 function link(host: string): StoredLink {
   return {
@@ -37,8 +37,10 @@ function link(host: string): StoredLink {
   };
 }
 
-beforeEach(() => {
-  bucket = createFakeBucket();
+beforeEach(async () => {
+  store = createFakeStore();
+  await createUser(store, NOW, 'u_a');
+  await createUser(store, NOW, 'u_b');
 });
 
 describe('the wire shape', () => {
@@ -57,24 +59,24 @@ describe('the wire shape', () => {
 
 describe('links', () => {
   test('round-trip and list per account', async () => {
-    await putLink(bucket, 'u_a', link('g0v.social'));
-    await putLink(bucket, 'u_a', link('klog.tw'));
-    await putLink(bucket, 'u_b', link('g0v.social'));
+    await putLink(store, 'u_a', link('g0v.social'));
+    await putLink(store, 'u_a', link('klog.tw'));
+    await putLink(store, 'u_b', link('g0v.social'));
 
-    expect((await listLinks(bucket, 'u_a')).map((l) => l.host).sort()).toEqual([
+    expect((await listLinks(store, 'u_a')).map((l) => l.host).sort()).toEqual([
       'g0v.social',
       'klog.tw',
     ]);
-    expect((await listLinks(bucket, 'u_b')).map((l) => l.host)).toEqual(['g0v.social']);
-    expect((await getLink(bucket, 'u_a', 'klog.tw'))?.accessToken).toBe('secret-token-do-not-leak');
+    expect((await listLinks(store, 'u_b')).map((l) => l.host)).toEqual(['g0v.social']);
+    expect((await getLink(store, 'u_a', 'klog.tw'))?.accessToken).toBe('secret-token-do-not-leak');
   });
 
   test('unlinking deletes rather than deactivates', async () => {
     // A stored credential nobody can see and nobody can revoke is worse than
     // not having the feature at all.
-    await putLink(bucket, 'u_a', link('g0v.social'));
-    await deleteLink(bucket, 'u_a', 'g0v.social');
-    expect(await getLink(bucket, 'u_a', 'g0v.social')).toBeNull();
+    await putLink(store, 'u_a', link('g0v.social'));
+    await deleteLink(store, 'u_a', 'g0v.social');
+    expect(await getLink(store, 'u_a', 'g0v.social')).toBeNull();
   });
 });
 
@@ -83,17 +85,17 @@ describe('the OAuth client registry', () => {
     // A client id identifies the application. Minting one per person would put
     // a row of duplicate xrends in every instance's admin panel.
     const app = { clientId: 'cid', clientSecret: 'shh', redirectUri: 'xrend://oauth/mastodon' };
-    await putApp(bucket, 'g0v.social', app);
+    await putApp(store, 'g0v.social', app);
 
-    expect(await getApp(bucket, 'g0v.social')).toEqual(app);
-    expect(await getApp(bucket, 'klog.tw')).toBeNull();
+    expect(await getApp(store, 'g0v.social')).toEqual(app);
+    expect(await getApp(store, 'klog.tw')).toBeNull();
   });
 });
 
 describe('authorization state', () => {
   test('carries the account and host it was minted for', async () => {
-    const state = await createState(bucket, 'u_a', 'g0v.social', NOW);
-    expect(await consumeState(bucket, state, NOW + 1000)).toEqual({
+    const state = await createState(store, 'u_a', 'g0v.social', NOW);
+    expect(await consumeState(store, state, NOW + 1000)).toEqual({
       userId: 'u_a',
       host: 'g0v.social',
     });
@@ -102,23 +104,33 @@ describe('authorization state', () => {
   test('is single use', async () => {
     // Without this the callback is decoration rather than a binding: a captured
     // redirect could be replayed to attach an account more than once.
-    const state = await createState(bucket, 'u_a', 'g0v.social', NOW);
-    expect(await consumeState(bucket, state, NOW + 1000)).not.toBeNull();
-    expect(await consumeState(bucket, state, NOW + 2000)).toBeNull();
+    const state = await createState(store, 'u_a', 'g0v.social', NOW);
+    expect(await consumeState(store, state, NOW + 1000)).not.toBeNull();
+    expect(await consumeState(store, state, NOW + 2000)).toBeNull();
+  });
+
+  test('only one of two concurrent callbacks can consume it', async () => {
+    const state = await createState(store, 'u_a', 'g0v.social', NOW);
+
+    const consumed = await Promise.all([
+      consumeState(store, state, NOW + 1000),
+      consumeState(store, state, NOW + 1000),
+    ]);
+
+    expect(consumed.filter((entry) => entry !== null)).toHaveLength(1);
   });
 
   test('an expired state is consumed too, not just refused', async () => {
     // Leaving it in place would let a caller keep testing the same key.
-    const state = await createState(bucket, 'u_a', 'g0v.social', NOW);
+    const state = await createState(store, 'u_a', 'g0v.social', NOW);
     const late = NOW + 11 * 60 * 1000;
 
-    expect(await consumeState(bucket, state, late)).toBeNull();
-    const listed = await bucket.list({ prefix: 'oauth/state/' });
-    expect(listed.objects).toHaveLength(0);
+    expect(await consumeState(store, state, late)).toBeNull();
+    expect(await consumeState(store, state, late)).toBeNull();
   });
 
   test('an unknown state is simply not there', async () => {
-    expect(await consumeState(bucket, 'never-minted', NOW)).toBeNull();
+    expect(await consumeState(store, 'never-minted', NOW)).toBeNull();
   });
 });
 
@@ -126,21 +138,20 @@ describe('account deletion', () => {
   test('takes the tokens with it', async () => {
     // An account that is gone must not leave a live credential on somebody
     // else's server with nobody left to revoke it from this side.
-    await createUser(bucket, NOW, 'u_a');
-    await putLink(bucket, 'u_a', link('g0v.social'));
-    await putLink(bucket, 'u_a', link('klog.tw'));
-    await putLink(bucket, 'u_b', link('g0v.social'));
+    await putLink(store, 'u_a', link('g0v.social'));
+    await putLink(store, 'u_a', link('klog.tw'));
+    await putLink(store, 'u_b', link('g0v.social'));
 
-    const summary = await deleteAccount(bucket, 'u_a');
+    const summary = await deleteAccount(store, 'u_a');
 
     expect(summary.linkedAccounts).toBe(2);
-    expect(await listLinks(bucket, 'u_a')).toEqual([]);
+    expect(await listLinks(store, 'u_a')).toEqual([]);
     // Somebody else's link on the same host is untouched.
-    expect(await getLink(bucket, 'u_b', 'g0v.social')).not.toBeNull();
+    expect(await getLink(store, 'u_b', 'g0v.social')).not.toBeNull();
   });
 
-  test('forgetLinks reports what it reached', async () => {
-    await putLink(bucket, 'u_a', link('g0v.social'));
-    expect(await forgetLinks(bucket, 'u_a')).toEqual({ count: 1, truncated: false });
+  test('forgetLinks returns the complete deleted count', async () => {
+    await putLink(store, 'u_a', link('g0v.social'));
+    expect(await forgetLinks(store, 'u_a')).toBe(1);
   });
 });

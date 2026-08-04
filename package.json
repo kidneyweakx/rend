@@ -6,6 +6,8 @@
     "check-types": "bun run --filter '*' check-types",
     "test": "bun run --filter '*' test",
     "build:ios:prod": "bun run --cwd apps/mobile build:ios:prod",
+    "build:ios:local": "bun run --cwd apps/mobile build:ios:local",
+    "build:ios:sim": "bun run --cwd apps/mobile build:ios:sim",
     "build:ios:preview": "bun run --cwd apps/mobile build:ios:preview",
     "submit:ios": "bun run --cwd apps/mobile submit:ios",
     "format": "prettier --write \"**/*.{ts,tsx,md}\""
@@ -18,5 +20,11 @@
     "apps/*",
     "packages/*"
   ],
-  "packageManager": "bun@1.3.6"
+  "packageManager": "bun@1.3.6",
+  "version": "1.0.0",
+  "dependencies": {
+    "expo": "~57.0.7",
+    "react": "19.2.3",
+    "react-native": "0.86.0"
+  }
 }

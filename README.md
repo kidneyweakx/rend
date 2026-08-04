@@ -20,7 +20,7 @@ Threads 的反面。一個刻意做得很難吵架的社群 App：
 | Package | 是什麼 |
 |---------|--------|
 | `apps/mobile` | Expo Router App（SDK 57 / RN 0.86），MMKV 本地儲存 |
-| `apps/api` | Cloudflare Worker：Hono + valibot + R2 |
+| `apps/api` | Cloudflare Worker：Hono + valibot + D1（索引）+ R2（內容） |
 | `packages/core` | 共用 domain：降溫器、吵架偵測、宵夜時間、防捲計時、valibot schema |
 
 就這三個，沒有別的。bun workspaces 直接跑，沒有 build orchestrator，`tsconfig.base.json` 是根目錄唯一一份 tsc 設定。
@@ -54,8 +54,10 @@ DEV_AUTH_SECRET=local-dev-only bun run seed
 
 ```bash
 bunx wrangler r2 bucket create xrend
+bunx wrangler d1 create xrend
+bunx wrangler d1 migrations apply xrend --remote
 bunx wrangler secret put SESSION_SECRET
-bunx wrangler deploy
+bun run deploy
 ```
 
 ### App
@@ -95,7 +97,6 @@ bun run test
 | `GET` | `/v1/posts/:id` | 單篇 |
 | `DELETE` | `/v1/posts/:id` | 刪自己的 |
 | `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
-| `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
 | `GET` | `/v1/topics` | 話題目錄，按軟度排 |
 | `GET` | `/v1/topics/:topic` | 單一話題的貼文 |
 | `GET` | `/v1/search?q=` | 找貼文和話題 |
@@ -107,23 +108,26 @@ bun run test
 
 要跑起來需要：
 
-1. `app.json` 的 `ios.associatedDomains` 改成 `webcredentials:<你的網域>`（現在是 `xrend.example` 佔位）
+1. `app.json` 的 `ios.associatedDomains` 要跟部署網域一致（目前是 `webcredentials:xrend.app`）
 2. 那個網域用真 HTTPS 提供 `/.well-known/apple-app-site-association`，裡面有 `webcredentials` 區塊
 3. API 的 `WEBAUTHN_RP_ID` 設同一個網域，`APPLE_AUDIENCES` 設 bundle id
 
 本機開發沒有 authenticator，所以 `.dev.vars` 裡設 `DEV_AUTH_SECRET` 會開啟 `POST /v1/auth/dev`。**production 不要設** —— 那等於一個密碼。
 
-搜尋會誠實回報範圍：話題搜尋是完整的（一次 `list`），貼文搜尋只掃最近 150 則（比對文字要開物件），回應帶 `scanned` 和 `scanTruncated`，畫面照實顯示「只找了最近 N 則」。
+搜尋會誠實回報範圍：話題搜尋是完整的，貼文搜尋用 D1 `LIKE` 掃完整個熱窗且不讀 R2；回應帶 `coveredSince`，畫面照實顯示「找了某日期之後的貼文」。熱窗外的內文仍在 R2，但不在搜尋範圍內。
 
-### R2 裡長什麼樣
+### 儲存怎麼分
 
 ```
-posts/<postId>.json          貼文本體；ranking 用的欄位放在 customMetadata
-reactions/<postId>/<userId>  零 byte 物件，kind 放在 customMetadata
-users/<userId>.json          帳號
+D1                           users、posts 索引／熱窗、reactions、topics、reports、
+                             blocks、sources、followers、linked accounts／OAuth
+R2 posts/<postId>.json       貼文內文的永久真相
+R2 auth/*                    passkey、Apple link、一次性 WebAuthn challenge
+R2 fediverse/keys/*          ActivityPub 私鑰
+R2 fediverse/{objects,urls}  ingest 去重 marker
 ```
 
-`postId` 開頭是反轉過的 timestamp，所以 `list({ prefix: 'posts/' })` 依字典序回來就是由新到舊 —— **key 本身就是索引**，沒有另一份需要維持一致性的索引物件。反應是一個使用者一個 key，所以不會有計數器 race，重複按也不會重複計。
+會被查詢、計數、排序或過濾的資料都在 D1；R2 只留整份按 exact key 讀回的物件。`posts.text`／`original_text` 在 D1 是有界熱窗，過期後才從 R2 回讀。反應以 `(post_id, user_id)` 為主鍵並即時計數，所以重複按不會重複計，也沒有會漂移的計數器。
 
 ## Gemini Flash
 

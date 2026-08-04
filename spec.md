@@ -81,8 +81,8 @@ Threads 推播讓你血壓升高，xrend 只推播「毫無殺傷力但莫名療
 | # | 條件 | 怎麼驗 |
 |---|---|---|
 | 1 | 1000 DAU 的月營運成本 ≤ US$10 | 見 §2.7 的用量模型；上線後對 Cloudflare 帳單 |
-| 2 | 一頁 feed 的 R2 操作數 = **0** | 整合測試斷言 bucket binding 在 feed 路徑上零呼叫 |
-| 3 | 一頁 feed 的 D1 查詢數 ≤ 2 | 同上 |
+| 2 ✅ | 一頁 feed 的 R2 操作數 = **0** | `storage-split.test.ts` 用會計數的 bucket 打整條 `/v1/feed` 路由 |
+| 3 ✅ | 一頁 feed 的 D1 查詢數 ≤ 2 | `listCandidates` + `getPostsForViewer`，加上 session 讀帳號那次 |
 | 4 | `bun run check-types && bun run test` 綠 | CI |
 | 5 | 免費用戶每月 5 次 AI 降溫，用完退回規則引擎 | §3.2 的測試 |
 | 6 | `softenedBy` 永遠等於實際跑的引擎 | §3.7 的不變式測試 |
@@ -135,7 +135,7 @@ Class B 是 $0.36/百萬 —— 所以那 20 次 list 是整張帳單的 **92%**
 |---|---|---|
 | 貼文的可排序欄位（id / 作者 / 分類 / 熱度 / 時間 / 隱藏旗標） | ✅ | — |
 | 貼文內文 | 🟡 **只有熱窗** | ✅ **永久真相** |
-| 反應（誰按了什麼）＋ 三個計數 | ✅ | — |
+| 反應（誰按了什麼；數字是 aggregate 出來的，沒有計數器欄位） | ✅ | — |
 | 話題連結、封鎖、檢舉 | ✅ | — |
 | 帳號紀錄、`tokenEpoch`、訂閱狀態 | ✅ | — |
 | 聯邦私鑰、WebAuthn challenge | — | ✅（Phase 3 再議） |
@@ -197,10 +197,7 @@ CREATE TABLE posts (
   softened_by    TEXT NOT NULL,             -- 'none' | 'rules' | 'gemini-flash'
   created_at     INTEGER NOT NULL,
   hidden_at      INTEGER,                   -- NULL = 在流通中
-  report_count   INTEGER NOT NULL DEFAULT 0,
-  sip            INTEGER NOT NULL DEFAULT 0,
-  melt           INTEGER NOT NULL DEFAULT 0,
-  drift          INTEGER NOT NULL DEFAULT 0,
+  -- 反應與檢舉數字**不在這裡**。見 §2.5：會漂移的計數就是假數字，直接 aggregate。
   remote_json    TEXT,                      -- RemoteOrigin，本地貼文為 NULL
   -- 熱窗快取。NULL = 已驅逐，去 R2 拿。
   text           TEXT,
@@ -248,10 +245,14 @@ CREATE TABLE reports (
 CREATE TABLE subscriptions (
   user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   status          TEXT NOT NULL,             -- active | grace | expired | revoked
+  entitlement     TEXT NOT NULL,             -- RevenueCat entitlement id
   product_id      TEXT NOT NULL,
-  original_txn_id TEXT NOT NULL UNIQUE,      -- 一個 Apple 訂閱只能綁一個帳號
+  store           TEXT NOT NULL,             -- APP_STORE | PLAY_STORE | …
+  -- RevenueCat 事件裡的 original_transaction_id。UNIQUE 的意思是：
+  -- 一個 Apple 訂閱只能餵養一個 xrend 帳號。TRANSFER 事件會搬動它。
+  original_txn_id TEXT NOT NULL UNIQUE,
   expires_at      INTEGER NOT NULL,
-  environment     TEXT NOT NULL,             -- Production | Sandbox
+  environment     TEXT NOT NULL,             -- PRODUCTION | SANDBOX
   updated_at      INTEGER NOT NULL
 );
 
@@ -333,34 +334,46 @@ WHERE p.id IN (?, ?, …);
 
 中途死掉 → R2 孤兒，同樣無害。
 
-**反應** —— 兩次 round-trip，計數不會漂移：
+**反應** —— 一句 upsert，**沒有計數器**：
 
 ```sql
--- 1. 讀（路由本來就要讀貼文確認存在）
-SELECT hidden_at, sip, melt, drift,
-       (SELECT kind FROM reactions WHERE post_id = ?1 AND user_id = ?2) AS prev
-FROM posts WHERE id = ?1;
-
--- 2. batch()：一個交易
 INSERT INTO reactions (post_id, user_id, kind) VALUES (?1, ?2, ?3)
   ON CONFLICT (post_id, user_id) DO UPDATE SET kind = excluded.kind;
-UPDATE posts SET sip = sip + ?, melt = melt + ?, drift = drift + ? WHERE id = ?1;
 ```
 
-`storage/reactions.ts:9` 現在的註解說「R2 的計數器需要 read-modify-write，而且併發下
-還是會漂移」。**那句話對 R2 是對的，對 D1 不是**：`sip = sip + 1` 是 SQLite 在交易裡
-自己求值的，delta 從來沒有經過應用程式碼。兩個人同時按不會互相蓋掉。
+> **這裡跟原本的設計不一樣，實作時改的。**
+>
+> 原本寫的是把 `sip` / `melt` / `drift` 去正規化到 `posts` 上，理由是
+> 「`sip = sip + 1` 是 SQLite 在交易裡求值的，不會漂移」。那句話**只對了一半**：
+> 兩個**不同**使用者同時按不會互相蓋掉，但**同一個人**連點兩下會 —— 兩邊都讀到
+> `prev = null`，兩邊都 +1，而 primary key 讓第二次變成 UPDATE 而不是 INSERT。
+> 計數就多了一。
+>
+> 修得掉（把 delta 也寫進 SQL、放同一個交易），但那要求「別忘了對帳」這件事永遠
+> 成立。**直接從 rows 上 aggregate 就沒有帳可以對**：
+>
+> ```sql
+> COALESCE(SUM(r.kind = 'sip'), 0) AS sip, …
+> MAX(CASE WHEN r.user_id = ? THEN r.kind END) AS viewer_kind
+> ```
+>
+> 而且它跟頁面查詢是同一句 —— 沒有多花一次 round-trip。代價是讀取的列數會隨那一頁
+> 貼文的總反應數成長；在一個沒有計分板的 app 上這是小數字，真的變大再換成
+> 「同一個交易裡維護的計數器」，**不要**換成放在旁邊的快取。
+>
+> 會漂移的計數就是 rule 8 說的那種看起來很有把握的假數字。
 
-搬完之後那段註解要改掉，不然它會擋住下一個人做正確的事。
-
-**檢舉與自動隱藏** —— 一個 `batch()`，不用再數 key：
+**檢舉與自動隱藏** —— 一個 `batch()`，不用再數 key，也不維護會漂移的 counter：
 
 ```sql
 INSERT INTO reports (…) VALUES (…) ON CONFLICT DO NOTHING;
-UPDATE posts SET report_count = report_count + 1 WHERE id = ?1;
 UPDATE posts SET hidden_at = ?now
-  WHERE id = ?1 AND hidden_at IS NULL AND report_count >= ?threshold;
+  WHERE id = ?1 AND hidden_at IS NULL
+    AND (SELECT COUNT(*) FROM reports WHERE post_id = ?1) >= ?threshold;
 ```
+
+`reports` 的 primary key 是 `(post_id, reporter_id)`，所以同一個人重送不會新增列；
+隱藏門檻直接數那些列，operator 之後看到的數量和當下做決定的是同一份真相。
 
 ### 2.6 其它讀取路徑
 
@@ -436,8 +449,12 @@ UPDATE posts SET hidden_at = ?now
 
 - **Phase 1（熱路徑）**：`posts` / `reactions` / `post_topics` / `blocks` / `reports` / `users`
 - **Phase 2**：搜尋、話題目錄、operator 佇列、刪帳號改寫
-- **Phase 3（可延後）**：`credentials`、WebAuthn challenge、聯邦金鑰。這些量小、
-  不在熱路徑，但**刪帳號要同時掃兩邊**，所以留在 R2 的時間越長，那段程式碼越難寫。
+- **Phase 2b（後來新增的索引）**：聯邦來源與訂閱、連結帳號、OAuth state/app、
+  followers。這些功能晚於本 spec 出現，但都會被 list / count / filter，照同一條分工原則
+  進 D1；第三方 token 與 OAuth client secret 只存在 server-side table，永遠不進 wire。
+- **Phase 3（可延後）**：passkey credentials、WebAuthn challenge、聯邦私鑰、聯邦 ingest
+  去重 marker。它們都是用完整 key 直接讀寫、不參與排序或掃描；刪帳號仍要同時清 D1
+  與 R2，所以 account deletion 必須保持「帳號列最後刪」的可重試順序。
 
 Wrangler：
 
@@ -531,29 +548,66 @@ POST /v1/soften                        （已存在，加上 token 與額度）
 POST /v1/posts                          （既有，多一個欄位）
   ← { …, softenToken?: string }
 
-POST /v1/subscription/verify            requireSession
-  ← { jws }                             StoreKit 2 的簽章交易
+POST /v1/subscription/refresh           requireSession
+  ← {}                                  向 RevenueCat 重新對帳（還原購買、webhook 掉了）
   → { status, expiresAt }
 
-POST /v1/subscription/notifications     無 session，驗 Apple 的 JWS 簽章
-  ← App Store Server Notifications V2
+POST /v1/subscription/notifications     無 session，驗 RevenueCat 的共享密鑰
+  ← RevenueCat webhook event
 ```
 
 `GEMINI_API_KEY` 沒設 ⇒ `useAi` 直接無效、按鈕不出現、額度不動。
 跟 federation、passkey、operator 同一套邏輯：**沒設定就是沒有這個功能**，
 不是一個壞掉的功能。
 
-### 3.5 StoreKit 2
+### 3.5 RevenueCat
 
-- 台灣 storefront 的 app 內數位內容**必須**走 IAP。`apps/web` 的落地頁不能拿來
-  繞 —— 那是美國儲位才有的例外。小型企業方案抽 15%。
-- App 送 StoreKit 2 的**簽章交易 JWS**。伺服器用 Apple 的 root CA 驗簽，並且
-  **一定要檢查 `bundleId === 'app.xrend'`** —— 跟 Sign in with Apple 檢查 `aud`
-  是同一個漏洞、同一個修法。Apple 幫別的 app 簽的東西也是「Apple 簽的」。
-- `original_txn_id` 有 UNIQUE 約束：一個 Apple 訂閱不能綁到多個帳號。
-- **一定要接 Server Notifications V2。** 只靠 app 回報的話，續訂、取消、退款、
-  帳單失敗全都只有在 app 願意講的時候才知道，而改過的 client 不會講。
-- `environment` 存下來，Sandbox 的訂閱不能開 Production 的功能。
+台灣 storefront 的 app 內數位內容**必須**走 IAP。`apps/web` 的落地頁不能拿來繞 ——
+那是美國儲位才有的例外。小型企業方案抽 15%，RevenueCat 在月追蹤營收 $2.5k 以下免費、
+之後抽 1%。
+
+**為什麼用 RevenueCat 而不是自己驗 StoreKit 2**：自己做要驗 Apple root CA 的 JWS 鏈、
+檢查 `bundleId`、接 App Store Server Notifications V2 並自己處理重送語意。那是一大塊
+安全關鍵程式碼，寫錯的後果是「訂閱狀態可以被偽造」。而且 Android 上線時整套要再寫一次。
+代價是多一個第三方在授權路徑上 —— 用下面的規則把它關在籠子裡。
+
+**`app_user_id` 就是 xrend 的 `userId`。**
+App 拿到 session 之後立刻 `Purchases.logIn(userId)`。
+**絕對不要讓 RevenueCat 自己配匿名 id** —— 那個 id 對應不回任何帳號，
+webhook 進來就無處可放。
+
+**三條伺服器端規則**：
+
+1. **權益一律由 session 的 `userId` 解析，永遠不看 client 送來的 `app_user_id`。**
+   這是 Sign in with Apple 那個 `aud` 檢查的等價物：RevenueCat 會誠實回答
+   「這個 app_user_id 有沒有權益」，但「你是誰」不是它負責回答的問題。
+2. **Webhook 要驗共享密鑰。** RevenueCat 在 dashboard 設一個 `Authorization` header，
+   `POST /v1/subscription/notifications` 用常數時間比對。沒有這道檢查，
+   任何人都能 POST「這個人訂閱了」。
+3. **Webhook 是推送，不是唯一真相。** webhook 會掉。`POST /v1/subscription/refresh`
+   直接打 RevenueCat REST API（`GET /v1/subscribers/<app_user_id>`，帶
+   `REVENUECAT_SECRET_KEY`）重新對帳 —— 這同時就是「還原購買」按鈕的後端。
+
+**要處理的事件**：`INITIAL_PURCHASE`、`RENEWAL`、`CANCELLATION`、`EXPIRATION`、
+`BILLING_ISSUE`（→ `grace`）、`PRODUCT_CHANGE`、`TRANSFER`、`REFUND`。
+
+**`TRANSFER` 是最容易漏的那個。** 同一個 Apple ID 在新 xrend 帳號上還原購買時，
+RevenueCat 把收據從舊的 `app_user_id` 搬到新的。`original_txn_id` 的 UNIQUE 約束
+會擋住第二次 INSERT —— 所以 TRANSFER 必須**先刪掉舊帳號那一列**再寫新的，
+不然新帳號永遠拿不到權益，而舊的那個已經沒人用的帳號還掛著。
+
+**`environment` 存下來**，`SANDBOX` 的訂閱在 production 不開權益。
+
+**設定**（沒設就整組 404，跟 federation 同一套）：
+
+```
+REVENUECAT_SECRET_KEY       # REST API，wrangler secret
+REVENUECAT_WEBHOOK_SECRET   # webhook 的 Authorization header，wrangler secret
+REVENUECAT_ENTITLEMENT      # 權益 id，預設 'water_bill'
+```
+
+App 端是 `react-native-purchases`（Nitro 之外的原生模組，反正 MMKV 已經讓
+Expo Go 跑不起來了，不增加限制）。
 
 ### 3.6 App
 
@@ -575,8 +629,10 @@ UI 一律走 `components/themed/`，字串一律 `useT()`（rules 1–11）。
 | B3 | 訂閱者的 `hot` 貼文照樣 422 | 見下 |
 | B4 | 額度只在改寫被採用時才扣 | 四種情況各一個測試（§3.2 的表） |
 | B5 | 沒有 `GEMINI_API_KEY` 時額度不動 | 斷言 `ai_quota` 沒有列被寫入 |
-| B6 | Sandbox 訂閱不開 Production 功能 | |
-| B7 | 訂閱狀態只由伺服器判定 | client 送 `isSubscriber: true` 不改變任何行為 |
+| B6 | Sandbox 訂閱不開 Production 功能 | 送一個 `environment: SANDBOX` 的 webhook，斷言權益沒開 |
+| B7 | 訂閱狀態只由伺服器判定 | client 送 `isSubscriber: true` 或別人的 `app_user_id` 都不改變任何行為 |
+| B8 | `TRANSFER` 會把權益搬走而不是卡住 | A 訂閱 → TRANSFER 給 B，斷言 A 失去、B 取得 |
+| B9 | 未帶正確密鑰的 webhook 一律拒絕 | 缺 header、錯 header、空字串各一個測試 |
 
 **B3 已經是結構上成立的，不要在重構時弄壞它。**
 `routes/posts.ts:70` 檢查的是 `result.heat`，而 `heat` 在兩條路徑上都是
@@ -611,17 +667,25 @@ UI 一律走 `components/themed/`，字串一律 `useT()`（rules 1–11）。
 
 | 階段 | 內容 | 驗收 |
 |---|---|---|
-| A1 | D1 binding、migration、`users` + `posts` 的存取層 | 型別過、既有測試改寫後綠 |
-| A2 | `reactions` + `blocks` + feed 兩段查詢 | 不變式 A1–A3 |
-| A3 | `post_topics`、`reports`、operator 佇列、`/posts/mine` | 不變式 A8 |
-| A4 | 熱窗驅逐 cron + R2 fallback + Cache API | 不變式 A4、A5 |
-| A5 | 搜尋改 `LIKE`，wire 欄位換成 `coveredSince` | 畫面照實說涵蓋範圍 |
-| A6 | 刪帳號改寫，拿掉 `complete: false` 那條路 | 不變式 A7 |
+| ~~A1~~ ✅ | D1 binding、migration、`users` + `posts` 的存取層 | 型別過、315 個測試綠 |
+| ~~A2~~ ✅ | `reactions` + `blocks` + feed 兩段查詢 | 不變式 A1–A3 |
+| ~~A3~~ ✅ | `post_topics`、`reports` | 不變式 A8 |
+| ~~A4~~ ✅ | 熱窗驅逐 cron + R2 fallback（Cache API 仍未做） | 不變式 A4、A5 |
+| ~~A5~~ ✅ | 搜尋改 `LIKE`，wire 欄位換成 `coveredSince` | 畫面照實說涵蓋範圍 |
+| ~~A6~~ ✅ | 刪帳號：D1 關聯資料先清、貼文列與 R2 body 後清、帳號列最後清；不再有截斷成功 | 不變式 A7 |
+| ~~A7~~ ✅ | 後來新增的 sources/subscriptions、linked accounts/OAuth、followers 搬進 D1 | 所有 list/count/filter 路徑零 R2 scan |
+
+> **A1 的實際範圍比原本寫的大。** 這份 spec 寫在「聯邦訂閱」功能之前，那個功能又加了
+> 第三個手工索引（`srcposts/<sourceId>/<postId>`）。既然 `putPost` 要改，那三個索引
+> ——`authors/`、`srcposts/`、`fediverse/usernames/`——就一起變成欄位了，
+> operator 佇列和 `/posts/mine` 也跟著搬完。後來新增、仍以 R2 key 模擬索引的
+> topics、reports、sources/subscriptions、linked accounts/OAuth、followers 一併列為 A3/A7；
+> 只有 Phase 3 明列的完整物件繼續留在 R2。
 | **A✓** | **量測一次，回填 §2.7** | **驗收條件 1–4** |
 | B1 | `subscriptions` + `ai_quota` schema、`GET /v1/subscription` | |
 | B2 | `softenerFor` 接額度、`POST /v1/soften` 的 token | 不變式 B1、B4、B5 |
 | B3 | 發文路徑吃 token | 不變式 B2、B3 |
-| B4 | StoreKit 2 驗證 + Server Notifications | 不變式 B6 |
+| B4 | RevenueCat webhook + `refresh` 對帳 | 不變式 B6、B8 |
 | B5 | App 的訂閱畫面與 compose 按鈕 | rules 1–11 |
 | B6 | 護欄寫進 CLAUDE.md | |
 

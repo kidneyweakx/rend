@@ -3,10 +3,7 @@ import {
   isPostId,
   newPostId,
   postIdCreatedAt,
-  postIdFromKey,
   postKey,
-  reactionKey,
-  userIdFromReactionKey,
 } from '../src/storage/keys';
 
 describe('post ids', () => {
@@ -32,22 +29,5 @@ describe('post ids', () => {
     expect(isPostId('../../etc/passwd')).toBe(false);
     expect(isPostId('09998234567890-XYZ')).toBe(false);
     expect(postIdCreatedAt('nope')).toBeNull();
-  });
-
-  test('a key round-trips back to its id', () => {
-    const id = newPostId(Date.now());
-    expect(postIdFromKey(postKey(id))).toBe(id);
-  });
-
-  test('a key from another prefix is not read as a post', () => {
-    expect(postIdFromKey('users/u_1.json')).toBeNull();
-    expect(postIdFromKey('posts/not-an-id.json')).toBeNull();
-  });
-});
-
-describe('reaction keys', () => {
-  test('carry the reacting user in the last segment', () => {
-    const id = newPostId(Date.now());
-    expect(userIdFromReactionKey(reactionKey(id, 'u_abc'))).toBe('u_abc');
   });
 });

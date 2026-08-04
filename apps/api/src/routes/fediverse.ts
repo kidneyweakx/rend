@@ -7,6 +7,7 @@
 // nothing: an actor served under a hostname that does not match its own ids is
 // something other servers will fetch, cache, and then be unable to talk to.
 
+import { storeFor } from '../storage/store';
 import { handleFor } from '@repo/core';
 import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../env';
@@ -25,9 +26,6 @@ import {
 } from '../storage/fediverse';
 import { isPostId } from '../storage/keys';
 import { deletePost, getPost } from '../storage/posts';
-import { deleteReportsFor } from '../storage/moderation';
-import { deleteReactionsFor } from '../storage/reactions';
-import { unlinkTopics } from '../storage/topics';
 import { getUser, userIdForUsername } from '../storage/users';
 
 export const fediverseRoutes = new Hono<AppBindings>();
@@ -52,7 +50,7 @@ fediverseRoutes.get('/.well-known/webfinger', async (c) => {
     throw notFound('No account matches that resource.');
   }
 
-  const userId = await userIdForUsername(c.env.XREND_BUCKET, match[1]);
+  const userId = await userIdForUsername(storeFor(c.env), match[1]);
   if (!userId) throw notFound('No account matches that resource.');
 
   return new Response(
@@ -76,7 +74,7 @@ fediverseRoutes.get('/ap/users/:username', async (c) => {
   const config = fediverseConfig(c.env);
   if (!config) throw notFound('Federation is not enabled on this instance.');
 
-  const userId = await userIdForUsername(c.env.XREND_BUCKET, c.req.param('username'));
+  const userId = await userIdForUsername(storeFor(c.env), c.req.param('username'));
   if (!userId) throw notFound('No such actor.');
 
   const { publicKeyPem } = await ensureKeyPair(c.env.XREND_BUCKET, userId);
@@ -94,7 +92,7 @@ fediverseRoutes.get('/ap/users/:username/followers', async (c) => {
   const config = fediverseConfig(c.env);
   if (!config) throw notFound('Federation is not enabled on this instance.');
 
-  const userId = await userIdForUsername(c.env.XREND_BUCKET, c.req.param('username'));
+  const userId = await userIdForUsername(storeFor(c.env), c.req.param('username'));
   if (!userId) throw notFound('No such actor.');
 
   const id = `${actorId(config, userId)}/followers`;
@@ -102,7 +100,7 @@ fediverseRoutes.get('/ap/users/:username/followers', async (c) => {
     '@context': 'https://www.w3.org/ns/activitystreams',
     id,
     type: 'OrderedCollection',
-    totalItems: await countFollowers(c.env.XREND_BUCKET, userId),
+    totalItems: await countFollowers(storeFor(c.env), userId),
     // Deliberately not enumerated. Who follows you is nobody else's business,
     // and xrend has no follower list in its own UI either.
     orderedItems: [],
@@ -117,7 +115,7 @@ fediverseRoutes.get('/ap/posts/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw notFound('No such note.');
 
-  const post = await getPost(c.env.XREND_BUCKET, id);
+  const post = await getPost(storeFor(c.env), id);
   // A post that came in over the fediverse is not ours to re-publish as our own
   // note — the original already has an id on its home server.
   if (!post || post.remote) throw notFound('No such note.');
@@ -168,17 +166,18 @@ async function handleInbox(c: Context<AppBindings>) {
   }
 
   const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
 
   switch (activity.type) {
     case 'Follow': {
       const target = objectId(activity.object);
       const username = target?.split('/').pop();
-      const userId = username ? await userIdForUsername(bucket, username) : null;
+      const userId = username ? await userIdForUsername(store, username) : null;
       if (!userId || !target || target !== actorId(config, userId)) {
         return c.json({ error: { code: 'not_found', message: 'No such actor.' } }, 404);
       }
 
-      await addFollower(bucket, userId, {
+      await addFollower(store, userId, {
         actorId: sender.actorId,
         inbox: sender.inbox,
         sharedInbox: sender.sharedInbox,
@@ -207,8 +206,8 @@ async function handleInbox(c: Context<AppBindings>) {
 
       const target = objectId(inner.object);
       const username = target?.split('/').pop();
-      const userId = username ? await userIdForUsername(bucket, username) : null;
-      if (userId) await removeFollower(bucket, userId, sender.actorId);
+      const userId = username ? await userIdForUsername(store, username) : null;
+      if (userId) await removeFollower(store, userId, sender.actorId);
       return c.body(null, 202);
     }
 
@@ -220,13 +219,10 @@ async function handleInbox(c: Context<AppBindings>) {
       const postId = await findIngestedPost(bucket, target);
       if (!postId) return c.body(null, 202);
 
-      const post = await getPost(bucket, postId);
+      const post = await getPost(store, postId);
       // Only the account that wrote it may retract it.
       if (post?.remote && post.remote.objectId === target) {
-        await deletePost(bucket, post);
-        await deleteReactionsFor(bucket, postId);
-        await deleteReportsFor(bucket, postId);
-        await unlinkTopics(bucket, postId, post.topics ?? []);
+        await deletePost(store, post);
       }
       await forgetIngested(bucket, target);
       return c.body(null, 202);

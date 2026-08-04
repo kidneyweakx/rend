@@ -8,6 +8,7 @@
 import { ensureKeyPair, keyIdFor } from './keys';
 import { signRequest } from './signature';
 import { listFollowers, type StoredFollower } from '../storage/fediverse';
+import type { Store } from '../storage/store';
 import type { FediverseConfig } from './config';
 
 /** Prefer a shared inbox so one POST serves every follower on that server. */
@@ -43,16 +44,16 @@ export async function deliverToInbox(
 
 /** Deliver one activity to every follower of `userId`. */
 export async function deliverToFollowers(
-  bucket: R2Bucket,
+  store: Store,
   config: FediverseConfig,
   userId: string,
   activity: unknown
 ): Promise<void> {
-  const followers = await listFollowers(bucket, userId);
+  const followers = await listFollowers(store, userId);
   const inboxes = inboxesFor(followers);
   if (inboxes.length === 0) return;
 
-  const { privateKeyPem } = await ensureKeyPair(bucket, userId);
+  const { privateKeyPem } = await ensureKeyPair(store.bucket, userId);
   const keyId = keyIdFor(config.origin, userId);
 
   await Promise.all(

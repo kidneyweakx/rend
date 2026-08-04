@@ -1,12 +1,14 @@
-// R2 keys for the federation side.
+// Federation storage split.
 //
-//   fediverse/keys/<userId>.json                this actor's keypair
-//   fediverse/followers/<userId>/<b64(actor)>   who follows this actor
-//   fediverse/objects/<b64(objectId)>           remote note → local post id
+//   D1 followers                                queried/listed/counted metadata
+//   R2 fediverse/keys/<userId>.json             this actor's keypair
+//   R2 fediverse/objects/<b64(objectId)>        remote note → local post id
 //
 // Remote object ids are URLs, so they are base64url-encoded before going into a
-// key. That is also what makes ingest idempotent: polling the same hashtag twice
-// finds the marker and stops.
+// key. The exact-key markers remain in R2: they are whole objects that are never
+// scanned or sorted. That is also what makes ingest idempotent.
+
+import type { Store } from './store';
 
 export interface StoredFollower {
   actorId: string;
@@ -22,14 +24,6 @@ export function encodeId(value: string): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export function followerKey(userId: string, actorId: string): string {
-  return `fediverse/followers/${userId}/${encodeId(actorId)}`;
-}
-
-export function followerPrefix(userId: string): string {
-  return `fediverse/followers/${userId}/`;
 }
 
 export function remoteObjectKey(objectId: string): string {
@@ -51,59 +45,83 @@ export function remoteUrlKey(url: string): string {
 }
 
 export async function addFollower(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   follower: StoredFollower
 ): Promise<void> {
-  await bucket.put(followerKey(userId, follower.actorId), JSON.stringify(follower), {
-    httpMetadata: { contentType: 'application/json' },
-  });
+  await store.db
+    .prepare(
+      `INSERT INTO followers
+         (user_id, actor_id, inbox, shared_inbox, handle, followed_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, actor_id) DO UPDATE SET
+         inbox = excluded.inbox,
+         shared_inbox = excluded.shared_inbox,
+         handle = excluded.handle,
+         followed_at = excluded.followed_at`
+    )
+    .bind(
+      userId,
+      follower.actorId,
+      follower.inbox,
+      follower.sharedInbox,
+      follower.handle,
+      follower.followedAt
+    )
+    .run();
 }
 
 export async function removeFollower(
-  bucket: R2Bucket,
+  store: Store,
   userId: string,
   actorId: string
 ): Promise<void> {
-  await bucket.delete(followerKey(userId, actorId));
+  await store.db
+    .prepare('DELETE FROM followers WHERE user_id = ? AND actor_id = ?')
+    .bind(userId, actorId)
+    .run();
 }
 
-export async function listFollowers(bucket: R2Bucket, userId: string): Promise<StoredFollower[]> {
-  const followers: StoredFollower[] = [];
-  let cursor: string | undefined;
-
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: followerPrefix(userId),
-      limit: 1000,
-      cursor,
-    });
-    const loaded = await Promise.all(
-      listed.objects.map(async (object) => {
-        const body = await bucket.get(object.key);
-        return body ? ((await body.json()) as StoredFollower) : null;
-      })
-    );
-    for (const follower of loaded) if (follower) followers.push(follower);
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-
-  return followers;
+export async function listFollowers(store: Store, userId: string): Promise<StoredFollower[]> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT actor_id, inbox, shared_inbox, handle, followed_at
+       FROM followers
+       WHERE user_id = ?
+       ORDER BY followed_at, actor_id`
+    )
+    .bind(userId)
+    .all<{
+      actor_id: string;
+      inbox: string | null;
+      shared_inbox: string | null;
+      handle: string | null;
+      followed_at: number;
+    }>();
+  return results.map((row) => ({
+    actorId: row.actor_id,
+    inbox: row.inbox,
+    sharedInbox: row.shared_inbox,
+    handle: row.handle,
+    followedAt: row.followed_at,
+  }));
 }
 
-export async function countFollowers(bucket: R2Bucket, userId: string): Promise<number> {
-  let total = 0;
-  let cursor: string | undefined;
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: followerPrefix(userId),
-      limit: 1000,
-      cursor,
-    });
-    total += listed.objects.length;
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-  return total;
+export async function countFollowers(store: Store, userId: string): Promise<number> {
+  const row = await store.db
+    .prepare('SELECT COUNT(*) AS n FROM followers WHERE user_id = ?')
+    .bind(userId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Account deletion summary plus explicit cleanup before the user row goes. */
+export async function deleteFollowersFor(store: Store, userId: string): Promise<number> {
+  const result = await store.db
+    .prepare('DELETE FROM followers WHERE user_id = ?')
+    .bind(userId)
+    .run();
+  return result.meta.changes ?? 0;
 }
 
 /** The local post id a remote object was ingested as, if we have seen it. */

@@ -4,7 +4,7 @@
 // signal**. Not reactions, not reply counts, not dwell time. A feed that ranks
 // by engagement is a feed that learns to reward whatever provokes people, which
 // is the exact product we are the opposite of. xrend ranks on two things it can
-// read straight off R2 object metadata:
+// read straight off the D1 candidate rows:
 //
 //   softness  — how little heat survived the cooler
 //   freshness — how recently it was posted
@@ -35,14 +35,14 @@ export interface RecommendOptions {
   limit: number;
   /** Posts the caller already has on screen. Excluded so pagination cannot repeat. */
   exclude?: ReadonlySet<string>;
-  /**
-   * Author ids the caller has blocked.
-   *
-   * Applied here rather than in the app so a block actually stops content being
-   * served, instead of being a filter one patched client could skip.
-   */
-  blockedAuthors?: ReadonlySet<string>;
 }
+
+// Blocks are *not* an option here. They used to be, back when reading the
+// viewer's block list cost an R2 `list()` and the set arrived alongside the
+// candidates. It is a subquery on the candidate scan now, so a blocked author's
+// posts are never candidates in the first place — which keeps the property that
+// mattered (a block stops content being *served*, not just displayed) while
+// leaving this function with nothing to know about who is blocked.
 
 const SOFTNESS_WEIGHT = 0.55;
 const FRESHNESS_WEIGHT = 0.45;
@@ -106,15 +106,12 @@ function arrange(sorted: readonly Candidate[], limit: number): Candidate[] {
 
 export function recommend(
   candidates: readonly Candidate[],
-  { now, mode, limit, exclude, blockedAuthors }: RecommendOptions
+  { now, mode, limit, exclude }: RecommendOptions
 ): Candidate[] {
   const allowed = new Set(allowedCategoriesAt(mode === 'night_snack'));
 
   const eligible = candidates.filter(
-    (candidate) =>
-      allowed.has(candidate.category) &&
-      !exclude?.has(candidate.id) &&
-      !blockedAuthors?.has(candidate.authorId)
+    (candidate) => allowed.has(candidate.category) && !exclude?.has(candidate.id)
   );
 
   const sorted = eligible

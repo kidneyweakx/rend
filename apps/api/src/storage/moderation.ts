@@ -1,14 +1,10 @@
-// Reports and blocks in R2.
-//
-//   reports/<postId>/<reporterId>   one row per person per post
-//   blocks/<blockerId>/<blockedId>  one row per direction
-//
-// Both are keyed so the thing we need to count is the number of *keys*, which
-// means counting is a `list` and never a read-modify-write. That is also what
-// makes them idempotent: reporting twice or blocking twice writes the same key
-// again and changes nothing.
+// Reports and blocks are relational metadata in D1. Both remain idempotent by
+// primary key: reporting or blocking twice writes the same row and changes
+// nothing. That database constraint is the moderation boundary which makes
+// "three reports" mean three distinct people rather than three requests.
 
 import type { ReportReason } from '@repo/core';
+import type { Store } from './store';
 
 export interface StoredReport {
   postId: string;
@@ -18,41 +14,62 @@ export interface StoredReport {
   createdAt: number;
 }
 
-const REPORTS_PREFIX = 'reports/';
-const BLOCKS_PREFIX = 'blocks/';
-
-function reportKey(postId: string, reporterId: string): string {
-  return `${REPORTS_PREFIX}${postId}/${reporterId}`;
-}
-
-function blockKey(blockerId: string, blockedId: string): string {
-  return `${BLOCKS_PREFIX}${blockerId}/${blockedId}`;
-}
-
-export async function putReport(bucket: R2Bucket, report: StoredReport): Promise<void> {
-  await bucket.put(reportKey(report.postId, report.reporterId), JSON.stringify(report), {
-    httpMetadata: { contentType: 'application/json' },
-    // On the key so `countReporters` never has to open the objects.
-    customMetadata: { r: report.reason },
-  });
+export async function putReport(store: Store, report: StoredReport): Promise<void> {
+  await store.db
+    .prepare(
+      `INSERT INTO reports (post_id, reporter_id, reason, note, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (post_id, reporter_id) DO NOTHING`
+    )
+    .bind(report.postId, report.reporterId, report.reason, report.note, report.createdAt)
+    .run();
 }
 
 /** Distinct people who reported this post. One row each, so this is just a count. */
-export async function countReporters(bucket: R2Bucket, postId: string): Promise<number> {
-  let total = 0;
-  let cursor: string | undefined;
+export async function countReporters(store: Store, postId: string): Promise<number> {
+  const row = await store.db
+    .prepare('SELECT COUNT(*) AS n FROM reports WHERE post_id = ?')
+    .bind(postId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
 
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: `${REPORTS_PREFIX}${postId}/`,
-      limit: 1000,
-      cursor,
-    });
-    total += listed.objects.length;
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
+/**
+ * Record one report and apply the automatic-hide gate in the same D1 batch.
+ *
+ * The threshold reads the rows themselves instead of maintaining a counter
+ * beside them. A duplicate insert therefore cannot increment anything, and
+ * the number used to hide is always the same truth the operator later reads.
+ */
+export async function putReportAndMaybeHide(
+  store: Store,
+  report: StoredReport,
+  threshold: number,
+  hiddenAt: number
+): Promise<boolean> {
+  await store.db.batch([
+    store.db
+      .prepare(
+        `INSERT INTO reports (post_id, reporter_id, reason, note, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (post_id, reporter_id) DO NOTHING`
+      )
+      .bind(report.postId, report.reporterId, report.reason, report.note, report.createdAt),
+    store.db
+      .prepare(
+        `UPDATE posts SET hidden_at = ?1
+         WHERE id = ?2
+           AND hidden_at IS NULL
+           AND (SELECT COUNT(*) FROM reports WHERE post_id = ?2) >= ?3`
+      )
+      .bind(hiddenAt, report.postId, threshold),
+  ]);
 
-  return total;
+  const row = await store.db
+    .prepare('SELECT hidden_at FROM posts WHERE id = ?')
+    .bind(report.postId)
+    .first<{ hidden_at: number | null }>();
+  return row?.hidden_at !== null && row?.hidden_at !== undefined;
 }
 
 /**
@@ -69,107 +86,75 @@ export interface ReportDetail {
   createdAt: number;
 }
 
-export async function listReportsFor(bucket: R2Bucket, postId: string): Promise<ReportDetail[]> {
-  const prefix = `${REPORTS_PREFIX}${postId}/`;
-  const details: ReportDetail[] = [];
-  let cursor: string | undefined;
-
-  do {
-    const listed: R2Objects = await bucket.list({ prefix, limit: 1000, cursor });
-    const loaded = await Promise.all(
-      listed.objects.map(async (object) => {
-        const body = await bucket.get(object.key);
-        if (!body) return null;
-        const parsed = (await body.json()) as Partial<StoredReport>;
-        return parsed.reason
-          ? {
-              reason: parsed.reason,
-              note: parsed.note ?? null,
-              createdAt: parsed.createdAt ?? 0,
-            }
-          : null;
-      })
-    );
-    for (const detail of loaded) if (detail) details.push(detail);
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-
-  return details.sort((a, b) => a.createdAt - b.createdAt);
+export async function listReportsFor(store: Store, postId: string): Promise<ReportDetail[]> {
+  const { results } = await store.db
+    .prepare(
+      `SELECT reason, note, created_at
+       FROM reports
+       WHERE post_id = ?
+       ORDER BY created_at`
+    )
+    .bind(postId)
+    .all<{ reason: ReportReason; note: string | null; created_at: number }>();
+  return results.map((row) => ({
+    reason: row.reason,
+    note: row.note,
+    createdAt: row.created_at,
+  }));
 }
 
-export async function deleteReportsFor(bucket: R2Bucket, postId: string): Promise<void> {
-  let cursor: string | undefined;
+export async function deleteReportsFor(store: Store, postId: string): Promise<void> {
+  await store.db.prepare('DELETE FROM reports WHERE post_id = ?').bind(postId).run();
+}
 
-  do {
-    const listed: R2Objects = await bucket.list({
-      prefix: `${REPORTS_PREFIX}${postId}/`,
-      limit: 1000,
-      cursor,
-    });
-    if (listed.objects.length > 0) {
-      await bucket.delete(listed.objects.map((object) => object.key));
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
+/**
+ * Reports filed by this account, plus reports attached to posts it authored.
+ *
+ * Reports on authored posts are counted here and removed later by the post
+ * cascade. Reports the account filed elsewhere must be deleted explicitly.
+ */
+export async function deleteReportsInvolving(store: Store, userId: string): Promise<number> {
+  const counted = await store.db
+    .prepare(
+      `SELECT COUNT(*) AS n
+       FROM reports r
+       WHERE r.reporter_id = ?1
+          OR EXISTS (
+               SELECT 1 FROM posts p
+               WHERE p.id = r.post_id AND p.author_id = ?1
+             )`
+    )
+    .bind(userId)
+    .first<{ n: number }>();
+
+  await store.db.prepare('DELETE FROM reports WHERE reporter_id = ?').bind(userId).run();
+  return counted?.n ?? 0;
 }
 
 export async function blockUser(
-  bucket: R2Bucket,
+  store: Store,
   blockerId: string,
   blockedId: string,
   now: number
 ): Promise<void> {
-  await bucket.put(
-    blockKey(blockerId, blockedId),
-    JSON.stringify({ blockerId, blockedId, blockedAt: now }),
-    { httpMetadata: { contentType: 'application/json' } }
-  );
+  await store.db
+    .prepare(
+      `INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)
+       ON CONFLICT (blocker_id, blocked_id) DO NOTHING`
+    )
+    .bind(blockerId, blockedId, now)
+    .run();
 }
 
 export async function unblockUser(
-  bucket: R2Bucket,
+  store: Store,
   blockerId: string,
   blockedId: string
 ): Promise<void> {
-  await bucket.delete(blockKey(blockerId, blockedId));
-}
-
-/**
- * Everyone this user has blocked.
- *
- * The ids are the last key segment, so this is one `list` with no reads — cheap
- * enough to call on every feed request, which is what lets blocking apply to
- * ranking rather than being a cosmetic filter in the app.
- */
-/**
- * The viewer's block list, or an empty one for a guest.
- *
- * A guest has nobody blocked — not "we could not find out". Reaching R2 with a
- * null prefix to discover that would be one wasted `list()` per read request.
- */
-export async function blockedIdsFor(
-  bucket: R2Bucket,
-  viewerId: string | null
-): Promise<Set<string>> {
-  if (!viewerId) return new Set();
-  return listBlockedIds(bucket, viewerId);
-}
-
-export async function listBlockedIds(bucket: R2Bucket, blockerId: string): Promise<Set<string>> {
-  const blocked = new Set<string>();
-  const prefix = `${BLOCKS_PREFIX}${blockerId}/`;
-  let cursor: string | undefined;
-
-  do {
-    const listed: R2Objects = await bucket.list({ prefix, limit: 1000, cursor });
-    for (const object of listed.objects) {
-      const id = object.key.slice(prefix.length);
-      if (id) blocked.add(id);
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-
-  return blocked;
+  await store.db
+    .prepare('DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?')
+    .bind(blockerId, blockedId)
+    .run();
 }
 
 export interface StoredBlock {
@@ -177,50 +162,57 @@ export interface StoredBlock {
   blockedAt: number;
 }
 
-export async function listBlocks(bucket: R2Bucket, blockerId: string): Promise<StoredBlock[]> {
-  const prefix = `${BLOCKS_PREFIX}${blockerId}/`;
-  const blocks: StoredBlock[] = [];
-  let cursor: string | undefined;
-
-  do {
-    const listed: R2Objects = await bucket.list({ prefix, limit: 1000, cursor });
-    const loaded = await Promise.all(
-      listed.objects.map(async (object) => {
-        const body = await bucket.get(object.key);
-        if (!body) return null;
-        const parsed = (await body.json()) as { blockedId?: string; blockedAt?: number };
-        return typeof parsed.blockedId === 'string'
-          ? { blockedId: parsed.blockedId, blockedAt: parsed.blockedAt ?? 0 }
-          : null;
-      })
-    );
-    for (const block of loaded) if (block) blocks.push(block);
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-
-  return blocks.sort((a, b) => b.blockedAt - a.blockedAt);
+/** The 封鎖名單 screen. Newest first, because that is the one you just added. */
+export async function listBlocks(store: Store, blockerId: string): Promise<StoredBlock[]> {
+  const { results } = await store.db
+    .prepare(
+      'SELECT blocked_id, created_at FROM blocks WHERE blocker_id = ? ORDER BY created_at DESC'
+    )
+    .bind(blockerId)
+    .all<{ blocked_id: string; created_at: number }>();
+  return results.map((row) => ({ blockedId: row.blocked_id, blockedAt: row.created_at }));
 }
 
-/** Every block *by* this user, and every block *of* them. Used on account deletion. */
-export async function deleteBlocksInvolving(
-  bucket: R2Bucket,
-  userId: string
-): Promise<string[]> {
-  const keys: string[] = [];
-  let cursor: string | undefined;
+/**
+ * The viewer's block list, or an empty one for a guest.
+ *
+ * The main feed does not call this: its candidate query carries the block list
+ * as a subquery, which is cheaper and is what makes a block unskippable. This
+ * is for the lists whose candidates do not come from `posts` — a topic page and
+ * a 聯邦來源 page both start from link objects that carry no author, so the
+ * author is not known until the bodies are read and the filter has to happen
+ * after. A shorter page is the right outcome there; padding it would mean
+ * serving somebody the person they blocked.
+ *
+ * A guest has nobody blocked — not "we could not find out" — so this answers
+ * without a query rather than spending one to learn nothing.
+ */
+export async function blockedIdsFor(
+  store: Store,
+  viewerId: string | null
+): Promise<Set<string>> {
+  if (!viewerId) return new Set();
+  return listBlockedIds(store, viewerId);
+}
 
-  do {
-    const listed: R2Objects = await bucket.list({ prefix: BLOCKS_PREFIX, limit: 1000, cursor });
-    for (const object of listed.objects) {
-      const rest = object.key.slice(BLOCKS_PREFIX.length);
-      const slash = rest.indexOf('/');
-      if (slash < 0) continue;
-      if (rest.slice(0, slash) === userId || rest.slice(slash + 1) === userId) {
-        keys.push(object.key);
-      }
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
+export async function listBlockedIds(store: Store, blockerId: string): Promise<Set<string>> {
+  const { results } = await store.db
+    .prepare('SELECT blocked_id FROM blocks WHERE blocker_id = ?')
+    .bind(blockerId)
+    .all<{ blocked_id: string }>();
+  return new Set(results.map((row) => row.blocked_id));
+}
 
-  return keys;
+/**
+ * Every block *by* this account, and every block *of* it. For deletion.
+ *
+ * Both directions, because leaving one behind would keep silencing somebody on
+ * behalf of an account that no longer exists.
+ */
+export async function deleteBlocksInvolving(store: Store, userId: string): Promise<number> {
+  const result = await store.db
+    .prepare('DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?')
+    .bind(userId, userId)
+    .run();
+  return result.meta.changes ?? 0;
 }

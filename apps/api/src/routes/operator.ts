@@ -13,6 +13,7 @@
 // Absent `OPERATOR_TOKEN` ⇒ every route here 404s, the same all-or-nothing gate
 // federation and passkeys use.
 
+import { storeFor } from '../storage/store';
 import { Hono, type Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import * as v from 'valibot';
@@ -31,8 +32,6 @@ import {
   restorePost,
   type StoredPost,
 } from '../storage/posts';
-import { deleteReactionsFor } from '../storage/reactions';
-import { unlinkTopics } from '../storage/topics';
 import { validate } from './validate';
 
 export const operatorRoutes = new Hono<AppBindings>();
@@ -130,11 +129,11 @@ function toEntry(post: StoredPost, reports: ReportDetail[]): HiddenPostEntry {
  */
 operatorRoutes.get('/hidden', validate('query', HiddenQueryWireSchema), async (c) => {
   const { cursor, limit = 20 } = c.req.valid('query');
-  const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
 
-  const window = await listHiddenPosts(bucket, limit, cursor);
-  const posts = await getPosts(bucket, window.postIds.slice(0, limit));
-  const reports = await Promise.all(posts.map((post) => listReportsFor(bucket, post.id)));
+  const window = await listHiddenPosts(store, limit, cursor);
+  const posts = await getPosts(store, window.postIds.slice(0, limit));
+  const reports = await Promise.all(posts.map((post) => listReportsFor(store, post.id)));
 
   const body: HiddenQueueResponse = {
     posts: posts.map((post, index) => toEntry(post, reports[index] ?? [])),
@@ -150,7 +149,7 @@ async function requirePost(c: Context<AppBindings>): Promise<StoredPost> {
   const id = c.req.param('id') ?? '';
   if (!isPostId(id)) throw badRequest('That is not a post id.');
 
-  const post = await getPost(c.env.XREND_BUCKET, id);
+  const post = await getPost(storeFor(c.env), id);
   if (!post) throw notFound('No such post.');
   return post;
 }
@@ -167,8 +166,9 @@ operatorRoutes.post('/posts/:id/restore', async (c) => {
   const post = await requirePost(c);
   if (!post.hiddenAt) throw badRequest('That post is not hidden.');
 
-  await deleteReportsFor(c.env.XREND_BUCKET, post.id);
-  const restored = await restorePost(c.env.XREND_BUCKET, post);
+  const store = storeFor(c.env);
+  await deleteReportsFor(store, post.id);
+  const restored = await restorePost(store, post);
 
   return c.json({ id: restored.id, hidden: false });
 });
@@ -176,18 +176,16 @@ operatorRoutes.post('/posts/:id/restore', async (c) => {
 /**
  * `DELETE /v1/operator/posts/:id`
  *
- * Reviewed and it really is that bad. Same order as the author's own delete —
- * satellites first, body last — so a run that dies partway leaves the post
- * findable and the retry picks up where it stopped.
+ * Reviewed and it really is that bad. `deletePost` removes the D1 row first;
+ * foreign-key cascades remove its reports, reactions and topic links in the
+ * same transaction, then the archived R2 body goes. A failed second step can
+ * only leave an invisible archive orphan.
  */
 operatorRoutes.delete('/posts/:id', async (c) => {
   const post = await requirePost(c);
-  const bucket = c.env.XREND_BUCKET;
+  const store = storeFor(c.env);
 
-  await deleteReactionsFor(bucket, post.id);
-  await deleteReportsFor(bucket, post.id);
-  await unlinkTopics(bucket, post.id, post.topics);
-  await deletePost(bucket, post);
+  await deletePost(store, post);
 
   // Only for posts written here. A federated post's home server is the authority
   // on its existence; telling the world *we* deleted someone else's note would be
@@ -195,7 +193,7 @@ operatorRoutes.delete('/posts/:id', async (c) => {
   const config = fediverseConfig(c.env);
   if (config && !post.remote) {
     c.executionCtx.waitUntil(
-      deliverToFollowers(bucket, config, post.authorId, deleteActivity(config, post))
+      deliverToFollowers(store, config, post.authorId, deleteActivity(config, post))
     );
   }
 

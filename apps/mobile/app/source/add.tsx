@@ -1,5 +1,11 @@
 import type { PostCategory, SourceCheck, SourceProbeResponse, SourceRef } from '@repo/core';
-import { POST_CATEGORIES, checkActorSource, checkTagSource, sourceId } from '@repo/core';
+import {
+  POST_CATEGORIES,
+  SUGGESTED_SOURCE_TAGS,
+  checkActorSource,
+  checkTagSource,
+  sourceId,
+} from '@repo/core';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -144,6 +150,25 @@ export default function AddSourceScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+              {/* Picking a server out of a directory of thousands and then
+                  being handed an empty box is not a step anybody can take —
+                  you would have to already know what people over there tag
+                  things. Suggestions, not a ranking; see the note in core. */}
+              <View style={styles.suggestions}>
+                {SUGGESTED_SOURCE_TAGS.map((suggestion) => (
+                  <ThemedButton
+                    key={suggestion}
+                    size="sm"
+                    variant={tag === suggestion ? 'primary' : 'secondary'}
+                    haptic="selection"
+                    label={`#${suggestion}`}
+                    onPress={() => {
+                      setTag(suggestion);
+                      setProbe(null);
+                    }}
+                  />
+                ))}
+              </View>
             </Field>
           </>
         ) : (
@@ -283,5 +308,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   field: { gap: Spacing.xs },
   categories: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs },
+  suggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs },
   probe: { gap: Spacing.xxs },
 });

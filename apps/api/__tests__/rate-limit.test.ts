@@ -9,7 +9,7 @@ import { postRoutes } from '../src/routes/posts';
 import { searchRoutes } from '../src/routes/search';
 import { issueToken } from '../src/session';
 import { createUser } from '../src/storage/users';
-import { createFakeBucket } from './fake-bucket';
+import { createFakeStore } from './fake-d1';
 
 function createFakeRateLimiter(success = true): RateLimit & { keys: string[] } {
   const keys: string[] = [];
@@ -22,11 +22,15 @@ function createFakeRateLimiter(success = true): RateLimit & { keys: string[] } {
   };
 }
 
-const env = (overrides: Partial<Env> = {}): Env => ({
-  XREND_BUCKET: createFakeBucket(),
-  SESSION_SECRET: 'test-secret',
-  ...overrides,
-});
+const env = (overrides: Partial<Env> = {}): Env => {
+  const store = createFakeStore();
+  return {
+    XREND_BUCKET: store.bucket,
+    XREND_DB: store.db,
+    SESSION_SECRET: 'test-secret',
+    ...overrides,
+  };
+};
 
 function createApiApp(): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
@@ -129,13 +133,14 @@ describe('rate limiting middleware', () => {
 
     // The account has to exist: `requireSession` reads it to check the token's
     // epoch, and it runs before any of these limiters.
-    const bucket = createFakeBucket();
-    const user = await createUser(bucket, Date.parse('2026-08-03T06:00:00Z'), 'u_covered');
+    const store = createFakeStore();
+    const user = await createUser(store, Date.parse('2026-08-03T06:00:00Z'), 'u_covered');
 
     const token = await issueToken('test-secret', user.id, user.tokenEpoch);
     const authorization = { authorization: `Bearer ${token}` };
     const bindings = env({
-      XREND_BUCKET: bucket,
+      XREND_BUCKET: store.bucket,
+      XREND_DB: store.db,
       POSTS_RATE_LIMITER: posts,
       REACTIONS_RATE_LIMITER: reactions,
       REPORTS_RATE_LIMITER: reports,
