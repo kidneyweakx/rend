@@ -13,6 +13,7 @@ import {
   addTopping,
   applyRecipe,
   ICE_LEVELS,
+  MAX_TOPPINGS_PER_CUP,
   replaceTopping,
   removeTopping,
   setIce,
@@ -31,11 +32,13 @@ import {
 import { useNavigation } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withSequence,
-  withTiming,
+  withSpring,
 } from "react-native-reanimated";
 import { cache } from "../../libs/storage";
 import {
@@ -48,9 +51,11 @@ import {
 import { useCupPreview } from "../../libs/cups/preview";
 import type { CupPreviewState } from "../../libs/cups/preview";
 import { FeedModelFallback } from "../feed/FeedStates";
+import { CupVisual } from "./CupVisual";
 import { CupSwitcher } from "./CupSwitcher";
 import { CupNameSheet } from "./CupNameSheet";
 import {
+  Motion,
   Radius,
   Shadow,
   Size,
@@ -58,7 +63,16 @@ import {
 } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
 import { useT, type TranslationKey } from "../../libs/i18n";
-import { ThemedButton, ThemedInput, ThemedSurface, ThemedText } from "../themed";
+import {
+  recipeToppingSuggestions,
+  type ToppingSuggestion,
+} from "../../libs/cups/suggestions";
+import {
+  ThemedButton,
+  ThemedInput,
+  ThemedSurface,
+  ThemedText,
+} from "../themed";
 
 export interface CupEditorProps {
   avoids: readonly import("@repo/core").AvoidRule[];
@@ -100,10 +114,11 @@ export function CupEditor({
   const t = useT();
   const navigation = useNavigation();
   const reducedMotion = useReducedMotion();
-  const shake = useSharedValue(0);
-  const fade = useSharedValue(1);
+  const [feedbackToken, setFeedbackToken] = useState(0);
   const [draft, setDraft] = useState<RecipeDraft>(() => {
-    return readRecipeDraftSync(cache, profileKey, cup.id) ?? recipeDraftFromCup(cup);
+    return (
+      readRecipeDraftSync(cache, profileKey, cup.id) ?? recipeDraftFromCup(cup)
+    );
   });
   const [recoveryAvailable, setRecoveryAvailable] = useState(() => {
     const saved = readRecipeDraftSync(cache, profileKey, cup.id);
@@ -111,7 +126,8 @@ export function CupEditor({
   });
   const [editingToppingId, setEditingToppingId] = useState<string | null>(null);
   const [addVisible, setAddVisible] = useState(false);
-  const [replaceRequest, setReplaceRequest] = useState<ReplacementRequest | null>(null);
+  const [replaceRequest, setReplaceRequest] =
+    useState<ReplacementRequest | null>(null);
   const [renameVisible, setRenameVisible] = useState(false);
   const [saveError, setSaveError] = useState(false);
 
@@ -123,16 +139,40 @@ export function CupEditor({
   }, [cup.id, cup.revision, profileKey]);
 
   const previewCup = useMemo(
-    () => ({ ...cup, ice: draft.ice, sweetness: draft.sweetness, toppings: draft.toppings }),
+    () => ({
+      ...cup,
+      ice: draft.ice,
+      sweetness: draft.sweetness,
+      toppings: draft.toppings,
+    }),
     [cup, draft],
   );
   const preview = useCupPreview(previewCup, avoids);
-  const editingTopping = draft.toppings.find((topping) => topping.id === editingToppingId);
+  const editingTopping = draft.toppings.find(
+    (topping) => topping.id === editingToppingId,
+  );
   const hasUnsavedChanges = !recipeDraftEqualsCup(draft, cup);
-  const animatedRecipeStyle = useAnimatedStyle(() => ({
-    opacity: fade.value,
-    transform: [{ translateX: shake.value }],
-  }));
+  const toppingSuggestions = useMemo(
+    () =>
+      recipeToppingSuggestions(
+        preview.kind === "ready" ? preview.posts : [],
+        draft.toppings,
+      ),
+    [draft.toppings, preview],
+  );
+  const sweetnessLabel = t(
+    `cups.sweetness.${draft.sweetness}` as TranslationKey,
+  );
+  const iceLabel = t(`cups.ice.${draft.ice}` as TranslationKey);
+  const toppingSummary =
+    draft.toppings.length > 0
+      ? draft.toppings.map((topping) => topping.label).join("、")
+      : t("cups.summary.empty");
+  const recipeSummary = t("cups.summary.value", {
+    sweetness: sweetnessLabel,
+    ice: iceLabel,
+    toppings: toppingSummary,
+  });
 
   useEffect(() => {
     if (!hasUnsavedChanges) return undefined;
@@ -168,23 +208,6 @@ export function CupEditor({
     [saveDraft],
   );
 
-  const playApplyFeedback = useCallback(() => {
-    if (reducedMotion) {
-      fade.value = withSequence(
-        withTiming(0.55, { duration: 75 }),
-        withTiming(1, { duration: 75 }),
-      );
-      return;
-    }
-    shake.value = withSequence(
-      withTiming(-8, { duration: 55 }),
-      withTiming(8, { duration: 55 }),
-      withTiming(-6, { duration: 50 }),
-      withTiming(6, { duration: 50 }),
-      withTiming(0, { duration: 140 }),
-    );
-  }, [fade, reducedMotion, shake]);
-
   const apply = () => {
     const result = applyRecipe(cup, draft, Date.now());
     if (result.kind !== "applied") {
@@ -202,7 +225,7 @@ export function CupEditor({
       setDraft(recipeDraftFromCup(result.cup));
       setRecoveryAvailable(false);
       setSaveError(false);
-      playApplyFeedback();
+      setFeedbackToken((value) => value + 1);
     } catch {
       setSaveError(true);
     }
@@ -258,20 +281,28 @@ export function CupEditor({
     }
     Alert.alert(t("cups.draft.unsaved.title"), t("cups.draft.unsaved.body"), [
       { text: t("cups.draft.unsaved.stay"), style: "cancel" },
-      { text: t("cups.draft.unsaved.leave"), onPress: () => onSelectCup(cupId) },
+      {
+        text: t("cups.draft.unsaved.leave"),
+        onPress: () => onSelectCup(cupId),
+      },
     ]);
   };
 
   return (
     <View style={styles.root}>
-      <CupSwitcher
-        activeCupId={cup.id}
-        cups={cupsState.cups}
-        onAdd={onAdd}
-        onSelect={selectCup}
-      />
+      <Animated.View entering={sectionEntering(reducedMotion, 0)}>
+        <CupSwitcher
+          activeCupId={cup.id}
+          cups={cupsState.cups}
+          onAdd={onAdd}
+          onSelect={selectCup}
+        />
+      </Animated.View>
 
-      <View style={styles.titleRow}>
+      <Animated.View
+        entering={sectionEntering(reducedMotion, 40)}
+        style={styles.titleRow}
+      >
         <View style={styles.titleText}>
           <ThemedText variant="headlineMedium">{cup.name}</ThemedText>
           <ThemedText variant="bodySmall" tone="secondary">
@@ -286,44 +317,73 @@ export function CupEditor({
         >
           <Ionicons name="pencil-outline" size={20} color={theme.accent} />
         </Pressable>
-      </View>
+      </Animated.View>
+
+      <Animated.View entering={sectionEntering(reducedMotion, 80)}>
+        <CupVisual
+          appliedLabel={t("cups.visual.applied")}
+          emptyLabel={t("cups.visual.empty")}
+          feedbackToken={feedbackToken}
+          summary={recipeSummary}
+          toppings={draft.toppings}
+        />
+      </Animated.View>
 
       {recoveryAvailable ? (
-        <ThemedSurface variant="outlined" padded style={styles.recovery}>
-          <ThemedText variant="titleSmall">{t("cups.draft.recover.title")}</ThemedText>
-          <ThemedText variant="bodySmall" tone="secondary">
-            {t("cups.draft.recover.body")}
-          </ThemedText>
-          <View style={styles.inlineActions}>
-            <ThemedButton
-              label={t("cups.draft.recover.action")}
-              onPress={() => setRecoveryAvailable(false)}
-              size="sm"
-            />
-            <ThemedButton
-              label={t("cups.draft.discard")}
-              onPress={() => {
-                clearRecipeDraftSync(cache, profileKey, cup.id);
-                setDraft(recipeDraftFromCup(cup));
-                setRecoveryAvailable(false);
-              }}
-              size="sm"
-              variant="ghost"
-            />
-          </View>
-        </ThemedSurface>
+        <Animated.View entering={sectionEntering(reducedMotion, 100)}>
+          <ThemedSurface variant="outlined" padded style={styles.recovery}>
+            <ThemedText variant="titleSmall">
+              {t("cups.draft.recover.title")}
+            </ThemedText>
+            <ThemedText variant="bodySmall" tone="secondary">
+              {t("cups.draft.recover.body")}
+            </ThemedText>
+            <View style={styles.inlineActions}>
+              <ThemedButton
+                label={t("cups.draft.recover.action")}
+                onPress={() => setRecoveryAvailable(false)}
+                size="sm"
+              />
+              <ThemedButton
+                label={t("cups.draft.discard")}
+                onPress={() => {
+                  clearRecipeDraftSync(cache, profileKey, cup.id);
+                  setDraft(recipeDraftFromCup(cup));
+                  setRecoveryAvailable(false);
+                }}
+                size="sm"
+                variant="ghost"
+              />
+            </View>
+          </ThemedSurface>
+        </Animated.View>
       ) : null}
 
-      <Animated.View style={[styles.recipe, animatedRecipeStyle]}>
+      <Animated.View
+        entering={sectionEntering(reducedMotion, 120)}
+        style={styles.recipe}
+      >
         <ChoiceSection
-          labels={SWEETNESS_LEVELS.map((level) => t(`cups.sweetness.${level}` as TranslationKey))}
+          descriptions={SWEETNESS_LEVELS.map((level) =>
+            t(`cups.sweetness.description.${level}` as TranslationKey),
+          )}
+          help={t("cups.sweetness.help")}
+          labels={SWEETNESS_LEVELS.map((level) =>
+            t(`cups.sweetness.${level}` as TranslationKey),
+          )}
           title={t("cups.sweetness")}
           values={SWEETNESS_LEVELS}
           selected={draft.sweetness}
           onSelect={setSweetnessValue}
         />
         <ChoiceSection
-          labels={ICE_LEVELS.map((level) => t(`cups.ice.${level}` as TranslationKey))}
+          descriptions={ICE_LEVELS.map((level) =>
+            t(`cups.ice.description.${level}` as TranslationKey),
+          )}
+          help={t("cups.ice.help")}
+          labels={ICE_LEVELS.map((level) =>
+            t(`cups.ice.${level}` as TranslationKey),
+          )}
           title={t("cups.ice")}
           values={ICE_LEVELS}
           selected={draft.ice}
@@ -334,23 +394,24 @@ export function CupEditor({
           <View style={styles.sectionHeading}>
             <ThemedText variant="titleLarge">{t("cups.toppings")}</ThemedText>
             <ThemedText variant="caption" tone="tertiary">
-              {draft.toppings.length}/5
+              {draft.toppings.length}/{MAX_TOPPINGS_PER_CUP}
             </ThemedText>
           </View>
           {draft.toppings.length > 0 ? (
             <View style={styles.toppings}>
-              {draft.toppings.map((topping) => (
-                <Pressable
+              {draft.toppings.map((topping, index) => (
+                <Animated.View
                   key={topping.id}
-                  accessibilityLabel={`${topping.label}, ${t(`cups.topping.strength.${topping.strength}` as TranslationKey)}`}
-                  accessibilityRole="button"
-                  onPress={() => setEditingToppingId(topping.id)}
-                  style={[styles.toppingBall, { backgroundColor: theme.accentSoft }]}
+                  entering={sectionEntering(reducedMotion, index * 35)}
                 >
-                  <ThemedText variant="titleSmall" style={styles.ballText} numberOfLines={2}>
-                    {topping.label}
-                  </ThemedText>
-                </Pressable>
+                  <ToppingBall
+                    label={topping.label}
+                    onPress={() => setEditingToppingId(topping.id)}
+                    strengthLabel={t(
+                      `cups.topping.strength.${topping.strength}` as TranslationKey,
+                    )}
+                  />
+                </Animated.View>
               ))}
             </View>
           ) : (
@@ -367,9 +428,11 @@ export function CupEditor({
         </View>
 
         <ThemedSurface variant="sunken" padded style={styles.summary}>
-          <ThemedText variant="titleSmall">{t("cups.editor.summary")}</ThemedText>
-          <ThemedText variant="bodySmall" tone="secondary">
-            {t(`cups.sweetness.${draft.sweetness}` as TranslationKey)} · {t(`cups.ice.${draft.ice}` as TranslationKey)} · {draft.toppings.length} {t("cups.toppings")}
+          <ThemedText variant="titleSmall">
+            {t("cups.editor.summary")}
+          </ThemedText>
+          <ThemedText selectable variant="bodySmall" tone="secondary">
+            {recipeSummary}
           </ThemedText>
         </ThemedSurface>
 
@@ -388,9 +451,14 @@ export function CupEditor({
         />
       </Animated.View>
 
-      <Preview preview={preview} />
+      <Animated.View entering={sectionEntering(reducedMotion, 160)}>
+        <Preview preview={preview} />
+      </Animated.View>
 
-      <View style={styles.management}>
+      <Animated.View
+        entering={sectionEntering(reducedMotion, 200)}
+        style={styles.management}
+      >
         <ThemedText variant="titleSmall" tone="tertiary">
           {t("cups.manage")}
         </ThemedText>
@@ -418,7 +486,7 @@ export function CupEditor({
             />
           ) : null}
         </View>
-      </View>
+      </Animated.View>
 
       <CupNameSheet
         initialValue={cup.name}
@@ -432,6 +500,7 @@ export function CupEditor({
       <ToppingAddSheet
         onAdd={addNewTopping}
         onCancel={() => setAddVisible(false)}
+        suggestions={toppingSuggestions}
         t={t}
         theme={theme}
         visible={addVisible}
@@ -455,9 +524,19 @@ export function CupEditor({
         onRequestClose={() => setReplaceRequest(null)}
       >
         <View style={styles.modalOverlay}>
-          <Pressable style={styles.backdrop} onPress={() => setReplaceRequest(null)} />
-          <View style={[styles.sheet, { backgroundColor: theme.background.secondary }]}>
-            <ThemedText variant="headlineMedium">{t("cups.topping.replace.title")}</ThemedText>
+          <Pressable
+            style={styles.backdrop}
+            onPress={() => setReplaceRequest(null)}
+          />
+          <View
+            style={[
+              styles.sheet,
+              { backgroundColor: theme.background.secondary },
+            ]}
+          >
+            <ThemedText variant="headlineMedium">
+              {t("cups.topping.replace.title")}
+            </ThemedText>
             <ThemedText variant="bodySmall" tone="secondary">
               {t("cups.topping.replace.body")}
             </ThemedText>
@@ -486,12 +565,16 @@ export function CupEditor({
 }
 
 function ChoiceSection<T extends string | number>({
+  descriptions,
+  help,
   labels,
   onSelect,
   selected,
   title,
   values,
 }: {
+  descriptions: readonly string[];
+  help: string;
   labels: readonly string[];
   onSelect: (value: T) => void;
   selected: T;
@@ -502,32 +585,116 @@ function ChoiceSection<T extends string | number>({
   return (
     <View style={styles.section}>
       <ThemedText variant="titleLarge">{title}</ThemedText>
+      <ThemedText variant="bodySmall" tone="tertiary">
+        {help}
+      </ThemedText>
       <View style={styles.choices}>
-        {values.map((value, index) => {
-          const active = value === selected;
-          return (
-            <Pressable
-              key={String(value)}
-              accessibilityLabel={labels[index]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              onPress={() => onSelect(value)}
-              style={[
-                styles.choice,
-                {
-                  backgroundColor: active ? theme.accentSoft : theme.background.secondary,
-                  borderColor: active ? theme.accent : theme.glassBorder,
-                },
-              ]}
-            >
-              <ThemedText variant="caption" tone={active ? "primary" : "secondary"}>
-                {labels[index]}
-              </ThemedText>
-            </Pressable>
-          );
-        })}
+        {values.map((value, index) => (
+          <ChoiceOption
+            key={String(value)}
+            active={value === selected}
+            description={descriptions[index] ?? ""}
+            label={labels[index] ?? String(value)}
+            onPress={() => onSelect(value)}
+            theme={theme}
+          />
+        ))}
       </View>
+      <ThemedText selectable variant="bodySmall" tone="secondary">
+        {descriptions[values.indexOf(selected)] ?? ""}
+      </ThemedText>
     </View>
+  );
+}
+
+function ChoiceOption({
+  active,
+  description,
+  label,
+  onPress,
+  theme,
+}: {
+  active: boolean;
+  description: string;
+  label: string;
+  onPress: () => void;
+  theme: ReturnType<typeof useTheme>["theme"];
+}) {
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View style={[styles.choiceWrap, animatedStyle]}>
+      <Pressable
+        accessibilityLabel={label}
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        accessibilityValue={{ text: description }}
+        onPress={onPress}
+        onPressIn={() => {
+          scale.value = withSpring(0.97, Motion.spring);
+        }}
+        onPressOut={() => {
+          scale.value = withSpring(1, Motion.spring);
+        }}
+        style={[
+          styles.choice,
+          {
+            backgroundColor: active
+              ? theme.accentSoft
+              : theme.background.secondary,
+            borderColor: active ? theme.accent : theme.glassBorder,
+          },
+        ]}
+      >
+        <ThemedText variant="caption" tone={active ? "primary" : "secondary"}>
+          {label}
+        </ThemedText>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function ToppingBall({
+  label,
+  onPress,
+  strengthLabel,
+}: {
+  label: string;
+  onPress: () => void;
+  strengthLabel: string;
+}) {
+  const { theme } = useTheme();
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View style={animatedStyle}>
+      <Pressable
+        accessibilityLabel={`${label}, ${strengthLabel}`}
+        accessibilityRole="button"
+        onPress={onPress}
+        onPressIn={() => {
+          scale.value = withSpring(0.96, Motion.spring);
+        }}
+        onPressOut={() => {
+          scale.value = withSpring(1, Motion.spring);
+        }}
+        style={[styles.toppingBall, { backgroundColor: theme.accentSoft }]}
+      >
+        <ThemedText
+          variant="titleSmall"
+          style={styles.ballText}
+          numberOfLines={2}
+        >
+          {label}
+        </ThemedText>
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -550,9 +717,16 @@ function Preview({ preview }: { preview: CupPreviewState }) {
         </ThemedText>
       ) : (
         <View style={styles.previewList}>
-          {preview.fallbackReason ? <FeedModelFallback reason={preview.fallbackReason} /> : null}
+          {preview.fallbackReason ? (
+            <FeedModelFallback reason={preview.fallbackReason} />
+          ) : null}
           {preview.posts.slice(0, 5).map((post) => (
-            <ThemedSurface key={post.id} variant="card" padded style={styles.previewCard}>
+            <ThemedSurface
+              key={post.id}
+              variant="card"
+              padded
+              style={styles.previewCard}
+            >
               <ThemedText variant="bodyMedium">{post.text}</ThemedText>
               <ThemedText variant="captionSmall" tone="tertiary">
                 {post.author.handle}
@@ -568,16 +742,19 @@ function Preview({ preview }: { preview: CupPreviewState }) {
 function ToppingAddSheet({
   onAdd,
   onCancel,
+  suggestions,
   t,
   theme,
   visible,
 }: {
   onAdd: (topping: Topping) => void;
   onCancel: () => void;
+  suggestions: readonly ToppingSuggestion[];
   t: ReturnType<typeof useT>;
   theme: ReturnType<typeof useTheme>["theme"];
   visible: boolean;
 }) {
+  const [customVisible, setCustomVisible] = useState(false);
   const [kind, setKind] = useState<ToppingKind>("semantic");
   const [target, setTarget] = useState("");
   const [label, setLabel] = useState("");
@@ -591,8 +768,20 @@ function ToppingAddSheet({
       setLabel("");
       setFormat("short_text");
       setError(false);
+      setCustomVisible(false);
     }
   }, [visible]);
+
+  const addSuggestion = (suggestion: ToppingSuggestion) => {
+    onAdd({
+      createdBy: "accepted_suggestion",
+      id: localId("topping"),
+      kind: suggestion.kind,
+      label: suggestion.label,
+      strength: "normal",
+      target: suggestion.target,
+    });
+  };
 
   const submit = () => {
     const actualTarget = kind === "format" ? format : target.trim();
@@ -600,7 +789,8 @@ function ToppingAddSheet({
       setError(true);
       return;
     }
-    const displayLabel = label.trim() ||
+    const displayLabel =
+      label.trim() ||
       (kind === "format"
         ? t(`cups.topping.format.${format}` as TranslationKey)
         : actualTarget);
@@ -615,70 +805,139 @@ function ToppingAddSheet({
   };
 
   return (
-    <Modal transparent visible={visible} animationType="slide" onRequestClose={onCancel}>
+    <Modal
+      transparent
+      visible={visible}
+      animationType="slide"
+      onRequestClose={onCancel}
+    >
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.modalOverlay}
       >
         <Pressable style={styles.backdrop} onPress={onCancel} />
-        <View style={[styles.sheet, { backgroundColor: theme.background.secondary }]}>
-          <ThemedText variant="headlineMedium">{t("cups.topping.add.title")}</ThemedText>
-          <ThemedText variant="titleSmall" tone="secondary">
-            {t("cups.topping.kind")}
+        <View
+          style={[
+            styles.sheet,
+            { backgroundColor: theme.background.secondary },
+          ]}
+        >
+          <ThemedText variant="headlineMedium">
+            {t("cups.topping.add.title")}
           </ThemedText>
-          <View style={styles.kindRow}>
-            {(["semantic", "person", "format"] as const).map((value) => (
-              <KindButton
-                key={value}
-                active={kind === value}
-                label={t(`cups.topping.kind.${value}` as TranslationKey)}
-                onPress={() => {
-                  setKind(value);
-                  setError(false);
-                }}
+          <View style={styles.suggestionHeader}>
+            <ThemedText variant="titleSmall">
+              {t("cups.topping.suggestions.title")}
+            </ThemedText>
+            <ThemedText variant="captionSmall" tone="tertiary">
+              {suggestions.some((suggestion) => suggestion.source === "local")
+                ? t("cups.topping.suggestions.local")
+                : t("cups.topping.suggestions.fallback")}
+            </ThemedText>
+          </View>
+          <View style={styles.suggestions}>
+            {suggestions.map((suggestion) => (
+              <ThemedButton
+                key={`${suggestion.kind}:${suggestion.target}`}
+                accessibilityLabel={`${suggestion.label}, ${t(`cups.topping.suggestions.kind.${suggestion.kind}` as TranslationKey)}`}
+                haptic="selection"
+                label={suggestion.label}
+                onPress={() => addSuggestion(suggestion)}
+                size="md"
+                variant="secondary"
               />
             ))}
           </View>
-          {kind === "format" ? (
-            <View style={styles.formatList}>
-              {(["short_text", "long_text", "has_emoji"] as const).map((value) => (
-                <KindButton
-                  key={value}
-                  active={format === value}
-                  label={t(`cups.topping.format.${value}` as TranslationKey)}
-                  onPress={() => setFormat(value)}
-                />
-              ))}
-            </View>
-          ) : (
-            <ThemedInput
-              error={error ? t("cups.rename.invalid") : undefined}
-              label={t("cups.topping.target")}
-              maxLength={64}
-              onChangeText={(value) => {
-                setTarget(value);
-                setError(false);
-              }}
-              placeholder={t("cups.topping.target.placeholder")}
-              value={target}
-            />
-          )}
-          <ThemedInput
-            label={t("cups.topping.label")}
-            maxLength={24}
-            onChangeText={setLabel}
-            placeholder={t("cups.topping.label.placeholder")}
-            value={label}
+          <ThemedButton
+            label={t("cups.topping.custom")}
+            onPress={() => setCustomVisible((value) => !value)}
+            variant="ghost"
+            fullWidth
           />
-          <ThemedButton label={t("cups.topping.add.action")} onPress={submit} fullWidth />
-          <ThemedButton label={t("common.cancel")} onPress={onCancel} variant="ghost" fullWidth />
+          {customVisible ? (
+            <View style={styles.customForm}>
+              <ThemedText variant="titleSmall" tone="secondary">
+                {t("cups.topping.custom.title")}
+              </ThemedText>
+              <ThemedText variant="captionSmall" tone="tertiary">
+                {t("cups.topping.kind")}
+              </ThemedText>
+              <View style={styles.kindRow}>
+                {(["semantic", "person", "format"] as const).map((value) => (
+                  <KindButton
+                    key={value}
+                    active={kind === value}
+                    label={t(`cups.topping.kind.${value}` as TranslationKey)}
+                    onPress={() => {
+                      setKind(value);
+                      setError(false);
+                    }}
+                  />
+                ))}
+              </View>
+              {kind === "format" ? (
+                <View style={styles.formatList}>
+                  {(["short_text", "long_text", "has_emoji"] as const).map(
+                    (value) => (
+                      <KindButton
+                        key={value}
+                        active={format === value}
+                        label={t(
+                          `cups.topping.format.${value}` as TranslationKey,
+                        )}
+                        onPress={() => setFormat(value)}
+                      />
+                    ),
+                  )}
+                </View>
+              ) : (
+                <ThemedInput
+                  error={error ? t("cups.rename.invalid") : undefined}
+                  label={t("cups.topping.target")}
+                  maxLength={64}
+                  onChangeText={(value) => {
+                    setTarget(value);
+                    setError(false);
+                  }}
+                  placeholder={t("cups.topping.target.placeholder")}
+                  value={target}
+                />
+              )}
+              <ThemedInput
+                label={t("cups.topping.label")}
+                maxLength={24}
+                onChangeText={setLabel}
+                placeholder={t("cups.topping.label.placeholder")}
+                value={label}
+              />
+              <ThemedButton
+                label={t("cups.topping.custom.action")}
+                onPress={submit}
+                fullWidth
+              />
+            </View>
+          ) : null}
+          <ThemedButton
+            label={t("common.cancel")}
+            onPress={onCancel}
+            variant="ghost"
+            fullWidth
+          />
         </View>
       </KeyboardAvoidingView>
     </Modal>
   );
 }
 
-function KindButton({ active, label, onPress }: { active: boolean; label: string; onPress: () => void }) {
+function KindButton({
+  active,
+  label,
+  onPress,
+}: {
+  active: boolean;
+  label: string;
+  onPress: () => void;
+}) {
   const { theme } = useTheme();
   return (
     <Pressable
@@ -688,7 +947,9 @@ function KindButton({ active, label, onPress }: { active: boolean; label: string
       style={[
         styles.kindButton,
         {
-          backgroundColor: active ? theme.accentSoft : theme.background.tertiary,
+          backgroundColor: active
+            ? theme.accentSoft
+            : theme.background.tertiary,
           borderColor: active ? theme.accent : theme.glassBorder,
         },
       ]}
@@ -724,7 +985,12 @@ function ToppingEditSheet({
     >
       <View style={styles.modalOverlay}>
         <Pressable style={styles.backdrop} onPress={onCancel} />
-        <View style={[styles.sheet, { backgroundColor: theme.background.secondary }]}>
+        <View
+          style={[
+            styles.sheet,
+            { backgroundColor: theme.background.secondary },
+          ]}
+        >
           <ThemedText variant="headlineMedium">{topping?.label}</ThemedText>
           <ThemedText variant="titleSmall" tone="secondary">
             {t("cups.topping.strength")}
@@ -745,11 +1011,21 @@ function ToppingEditSheet({
             variant="destructive-ghost"
             fullWidth
           />
-          <ThemedButton label={t("common.close")} onPress={onCancel} variant="ghost" fullWidth />
+          <ThemedButton
+            label={t("common.close")}
+            onPress={onCancel}
+            variant="ghost"
+            fullWidth
+          />
         </View>
       </View>
     </Modal>
   );
+}
+
+function sectionEntering(reducedMotion: boolean, delay: number) {
+  if (reducedMotion) return FadeIn.duration(140).delay(delay);
+  return FadeInDown.duration(220).delay(delay).easing(Easing.out(Easing.cubic));
 }
 
 const styles = StyleSheet.create({
@@ -799,6 +1075,9 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: Spacing.xs,
   },
+  choiceWrap: {
+    flexGrow: 1,
+  },
   choice: {
     alignItems: "center",
     justifyContent: "center",
@@ -827,6 +1106,17 @@ const styles = StyleSheet.create({
   },
   summary: {
     gap: Spacing.xs,
+  },
+  suggestionHeader: {
+    gap: Spacing.xxs,
+  },
+  suggestions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: Spacing.xs,
+  },
+  customForm: {
+    gap: Spacing.md,
   },
   management: {
     gap: Spacing.sm,

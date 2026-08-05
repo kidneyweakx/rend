@@ -14,9 +14,11 @@ export interface ToppingSuggestion {
   source: "local" | "fallback";
 }
 
-function suggestionKey(kind: ToppingSuggestion["kind"], target: string): string {
+function suggestionKey(kind: Topping["kind"], target: string): string {
   const normalized =
-    kind === "semantic" ? normalizeTarget(target) : target.trim().normalize("NFKC");
+    kind === "semantic"
+      ? normalizeTarget(target)
+      : target.trim().normalize("NFKC");
   return `${kind}:${normalized}`;
 }
 
@@ -32,7 +34,8 @@ export function recipeToppingSuggestions(
 
   const addLocal = (suggestion: ToppingSuggestion) => {
     const key = suggestionKey(suggestion.kind, suggestion.target);
-    if (used.has(key) || seen.has(key) || local.length >= MAX_SUGGESTIONS) return;
+    if (used.has(key) || seen.has(key) || local.length >= MAX_SUGGESTIONS)
+      return;
     seen.add(key);
     local.push(suggestion);
   };

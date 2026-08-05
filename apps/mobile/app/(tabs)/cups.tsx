@@ -1,11 +1,6 @@
 import { Alert, ScrollView, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  addCup,
-  removeCup,
-  renameCup,
-  reorderCups,
-} from "@repo/core";
+import { addCup, removeCup, renameCup, reorderCups } from "@repo/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CupEditor } from "../../components/cups/CupEditor";
 import { CupNameSheet } from "../../components/cups/CupNameSheet";
@@ -91,23 +86,29 @@ export default function CupsScreen() {
       Alert.alert(t("cups.delete.only"));
       return;
     }
-    Alert.alert(t("cups.delete"), t("cups.delete.confirm", { name: cup.name }), [
-      { text: t("common.cancel"), style: "cancel" },
-      {
-        text: t("cups.delete"),
-        style: "destructive",
-        onPress: () => {
-          const result = removeCup(state, cup.id);
-          if (result.kind !== "removed") return;
-          save(result.state);
-          setSelectedCupId(result.state.activeCupId);
+    Alert.alert(
+      t("cups.delete"),
+      t("cups.delete.confirm", { name: cup.name }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("cups.delete"),
+          style: "destructive",
+          onPress: () => {
+            const result = removeCup(state, cup.id);
+            if (result.kind !== "removed") return;
+            save(result.state);
+            setSelectedCupId(result.state.activeCupId);
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   const moveCup = (direction: "down" | "up") => {
-    const ordered = state.cups.slice().sort((left, right) => left.order - right.order);
+    const ordered = state.cups
+      .slice()
+      .sort((left, right) => left.order - right.order);
     const index = ordered.findIndex((candidate) => candidate.id === cup.id);
     const target = direction === "up" ? index - 1 : index + 1;
     if (index < 0 || target < 0 || target >= ordered.length) return;
@@ -120,13 +121,20 @@ export default function CupsScreen() {
   return (
     <>
       <ScrollView
-        contentContainerStyle={{ paddingBottom: tabBarBottomPad(insets) + Spacing.xl }}
+        contentContainerStyle={{
+          paddingBottom: tabBarBottomPad(insets) + Spacing.xl,
+        }}
+        contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
       >
         <ThemedText variant="headlineLarge" style={styles.title}>
           {t("cups.title")}
         </ThemedText>
-        <ThemedText variant="bodyMedium" tone="secondary" style={styles.subtitle}>
+        <ThemedText
+          variant="bodyMedium"
+          tone="secondary"
+          style={styles.subtitle}
+        >
           {t("cups.subtitle")}
         </ThemedText>
         <CupEditor
