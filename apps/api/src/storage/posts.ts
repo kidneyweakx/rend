@@ -1074,9 +1074,12 @@ export async function listCandidateLanes(
       return `SELECT ss.source_id FROM source_subscriptions ss
               WHERE ss.user_id = ${viewer()} AND ${ACTOR_PREFIX}`;
     }
+    const presetValues = presets
+      .map((id) => `(${bind(id)})`)
+      .join(', ');
     return `SELECT ss.source_id FROM source_subscriptions ss
             WHERE ss.user_id = ${viewer()} AND ${TAG_PREFIX}
-            ${presets.map((id) => `UNION ALL SELECT ${bind(id)}`).join('\n            ')}`;
+            ${presetValues ? `UNION ALL SELECT column1 AS source_id FROM (VALUES ${presetValues})` : ''}`;
   };
 
   const need: Record<CandidateLane, number> = {
