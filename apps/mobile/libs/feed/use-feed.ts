@@ -37,9 +37,12 @@ import {
   createCandidateSync,
   type CandidateSyncCoordinator,
 } from "./candidate-sync";
+import { scanLocalPage } from "./local-page";
 import { runLocalPipeline, type LocalPipelineResult } from "./local-pipeline";
 
 const PAGE_SIZE = 20;
+const LOCAL_SCAN_BATCH = 100;
+const LOCAL_SCAN_LIMIT = 500;
 const LOCAL_CURSOR = "local";
 const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -261,22 +264,36 @@ async function readRankedPage(
   mode: FeedMode,
 ): Promise<{
   entries: Awaited<ReturnType<typeof readCandidates>>;
+  hasMore: boolean;
   result: LocalPipelineResult;
 }> {
-  const entries = await readCandidates(context.db, context.profileKey, {
-    cupId: context.cup.id,
-    limit: PAGE_SIZE + 1,
-    now,
-    windowMs: CANDIDATE_WINDOW_MS,
+  const needsSemanticModel =
+    context.cup.toppings.some((topping) => topping.kind === "semantic") ||
+    context.avoids.some((avoid) => avoid.kind === "semantic");
+  if (needsSemanticModel && context.adapter.getState().kind !== "ready") {
+    await context.adapter.initialize().catch(() => undefined);
+  }
+  return scanLocalPage({
+    batchSize: LOCAL_SCAN_BATCH,
+    maxScan: LOCAL_SCAN_LIMIT,
+    pageSize: PAGE_SIZE,
+    readBatch: ({ limit, offset }) =>
+      readCandidates(context.db, context.profileKey, {
+        cupId: context.cup.id,
+        limit,
+        offset,
+        now,
+        windowMs: CANDIDATE_WINDOW_MS,
+      }),
+    rank: (entries) =>
+      runLocalPipeline(entries, context.cup, {
+        mode,
+        now,
+        avoids: context.avoids,
+        embeddingAdapter: context.adapter,
+        limit: PAGE_SIZE,
+      }),
   });
-  const result = await runLocalPipeline(entries, context.cup, {
-    mode,
-    now,
-    avoids: context.avoids,
-    embeddingAdapter: context.adapter,
-    limit: PAGE_SIZE,
-  });
-  return { entries, result };
 }
 
 function diagnosticsFor(result: LocalPipelineResult): FeedDiagnostics {
@@ -328,6 +345,10 @@ export function useFeed() {
 
     database.current ??= openAlgorithmDatabase();
     const db = await database.current;
+    const previous = context.current;
+    if (previous && previous.profileKey !== profileKey) {
+      await previous.adapter.release().catch(() => undefined);
+    }
     const next: FeedContext = {
       profileKey,
       cup,
@@ -343,10 +364,13 @@ export function useFeed() {
         windowMs: CANDIDATE_WINDOW_MS,
         isProfileCurrent: () => localProfileKey(prefs) === profileKey,
       }),
-      adapter: createMobileEmbeddingAdapter({
-        database: () => database.current ?? Promise.resolve(db),
-        profileKey,
-      }),
+      adapter:
+        previous?.profileKey === profileKey
+          ? previous.adapter
+          : createMobileEmbeddingAdapter({
+              database: () => database.current ?? Promise.resolve(db),
+              profileKey,
+            }),
     };
     context.current = next;
     return next;
@@ -390,7 +414,14 @@ export function useFeed() {
       ) {
         return Promise.resolve();
       }
-      if (refreshInFlight.current) return refreshInFlight.current;
+      if (
+        refreshInFlight.current &&
+        !force &&
+        !profileChanged &&
+        !contextConfigChanged
+      ) {
+        return refreshInFlight.current;
+      }
 
       request.current?.abort();
       pageRequest.current?.abort();
@@ -411,11 +442,18 @@ export function useFeed() {
 
           // Model loading is deliberately detached from the first local read.
           void active.adapter.initialize().catch(() => undefined);
-          const syncResult = await active.sync.sync({
-            force,
-            requirePolicySync: true,
-            signal: controller.signal,
-          });
+          // A cup/recipe edit is a local view change. It must not reveal the
+          // recipe to the server by causing a candidate request; an explicit
+          // pull-to-refresh still opts into sync via `force`.
+          const localOnly =
+            contextConfigChanged && !profileChanged && !force;
+          const syncResult = localOnly
+            ? ({ status: "skipped" } as const)
+            : await active.sync.sync({
+                force,
+                requirePolicySync: true,
+                signal: controller.signal,
+              });
           if (controller.signal.aborted || !isCurrent(active, mine)) return;
           if (syncResult.status === "stale") return;
 
@@ -498,7 +536,7 @@ export function useFeed() {
             type: "page_loaded",
             posts,
             mode,
-            cursor: ranked.entries.length > PAGE_SIZE ? LOCAL_CURSOR : null,
+            cursor: ranked.hasMore ? LOCAL_CURSOR : null,
             at: lastLoadedAt.current,
             diagnostics: diagnosticsFor(ranked.result),
           });
@@ -588,7 +626,7 @@ export function useFeed() {
       }
 
       const cursor =
-        posts.length > 0 && ranked.entries.length > PAGE_SIZE
+        posts.length > 0 && ranked.hasMore
           ? LOCAL_CURSOR
           : null;
       if (syncResult.status === "success") {

@@ -200,11 +200,15 @@ export async function wipeEmbeddingsForModelChange(
   modelVersion: string | undefined
 ): Promise<number> {
   if (modelVersion === undefined) return 0;
-  const result = await db.runAsync(
+  const posts = await db.runAsync(
     'DELETE FROM post_embeddings WHERE profile_key = ? AND model_version <> ?',
     [profileKey, modelVersion]
   );
-  return result.changes;
+  const rules = await db.runAsync(
+    'DELETE FROM rule_embeddings WHERE profile_key = ? AND model_version <> ?',
+    [profileKey, modelVersion]
+  );
+  return posts.changes + rules.changes;
 }
 
 /** §13.2 「embeddings — 1000 posts LRU」, least-recently-computed first. */
@@ -212,7 +216,7 @@ async function sweepEmbeddingLru(
   db: AlgorithmDatabase,
   profileKey: string
 ): Promise<number> {
-  const result = await db.runAsync(
+  const posts = await db.runAsync(
     `DELETE FROM post_embeddings WHERE rowid IN (
        SELECT rowid FROM post_embeddings WHERE profile_key = ?
        ORDER BY computed_at DESC, rowid DESC
@@ -220,7 +224,15 @@ async function sweepEmbeddingLru(
      )`,
     [profileKey, EMBEDDING_MAX_ROWS]
   );
-  return result.changes;
+  const rules = await db.runAsync(
+    `DELETE FROM rule_embeddings WHERE rowid IN (
+       SELECT rowid FROM rule_embeddings WHERE profile_key = ?
+       ORDER BY computed_at DESC, rowid DESC
+       LIMIT -1 OFFSET ?
+     )`,
+    [profileKey, EMBEDDING_MAX_ROWS]
+  );
+  return posts.changes + rules.changes;
 }
 
 /** §13.2 「Info Inbox — 30 天…先到者」. */

@@ -223,6 +223,7 @@ export async function resetReservoir(
     "candidates",
     "cup_history",
     "post_embeddings",
+    "rule_embeddings",
   ]) {
     await db.runAsync(`DELETE FROM ${table} WHERE profile_key = ?`, [
       profileKey,
@@ -235,6 +236,8 @@ export interface ReadCandidatesOptions {
   /** How far back arrival may be. 48 hours is the §6.1 primary control. */
   windowMs: number;
   limit: number;
+  /** Skip the freshest rows while scanning past locally filtered candidates. */
+  offset?: number;
   /** Injected so a test is not at the mercy of the wall clock. */
   now?: number;
 }
@@ -264,12 +267,14 @@ export async function readCandidates(
   const { cupId, limit, windowMs } = options;
   if (limit <= 0) return [];
   const now = options.now ?? Date.now();
+  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
 
   const rows = await db.getAllAsync<CandidateRow>(SELECT_FRESH_CANDIDATES, [
     profileKey,
     now - windowMs,
     cupId,
     limit,
+    offset,
   ]);
 
   const entries: ReservoirEntry[] = [];
@@ -440,7 +445,7 @@ const SELECT_FRESH_CANDIDATES = `
   FROM candidates c
   ${FRESH_CANDIDATE_PREDICATE}
   ORDER BY c.created_at DESC, c.post_id ASC
-  LIMIT ?
+  LIMIT ? OFFSET ?
 `;
 
 const COUNT_FRESH_CANDIDATES = `
@@ -666,7 +671,8 @@ const POST_KEYED_TABLES = ALGORITHM_TABLES.filter(
   (table) =>
     table !== "candidates" &&
     table !== "lane_cursors" &&
-    table !== "info_subscriptions",
+    table !== "info_subscriptions" &&
+    table !== "rule_embeddings",
 );
 
 interface CandidateRow {

@@ -12,12 +12,43 @@ import { SessionSchema, type Session } from '@repo/core';
 import { prefs, readJson, writeJson } from '../storage';
 import { PREF_KEYS } from '../storage/keys';
 import { ApiError, setUnauthorizedHandler } from './client';
+import { accountProfileKey, isGuestProfileKey, localProfileKey } from '../algorithm/profile';
+import { planGuestMerge } from '../cups/guest-merge';
+import * as v from 'valibot';
+
+const PendingGuestMergeSchema = v.object({
+  sourceProfileKey: v.string(),
+  targetProfileKey: v.string(),
+});
+
+export type PendingGuestMerge = v.InferOutput<typeof PendingGuestMergeSchema>;
+
+export function readPendingGuestMergeSync(): PendingGuestMerge | null {
+  return readJson(prefs, PREF_KEYS.guestMergePending, PendingGuestMergeSchema);
+}
+
+export function clearPendingGuestMerge(): void {
+  prefs.remove(PREF_KEYS.guestMergePending);
+}
 
 export function readSessionSync(): Session | null {
   return readJson(prefs, PREF_KEYS.session, SessionSchema);
 }
 
 export function saveSession(session: Session): void {
+  const sourceProfileKey = localProfileKey(prefs);
+  if (isGuestProfileKey(sourceProfileKey)) {
+    const targetProfileKey = accountProfileKey(session.userId);
+    const plan = planGuestMerge(prefs, sourceProfileKey, targetProfileKey);
+    if (plan.kind === 'ready') {
+      writeJson(prefs, PREF_KEYS.guestMergePending, {
+        sourceProfileKey,
+        targetProfileKey,
+      });
+    } else {
+      clearPendingGuestMerge();
+    }
+  }
   writeJson(prefs, PREF_KEYS.session, session);
   // Signing in ends guest mode. Leaving the flag set would mean a signed-in
   // account still counted as a guest everywhere the two are checked together.

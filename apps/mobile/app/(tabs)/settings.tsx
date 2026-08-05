@@ -80,6 +80,12 @@ export default function SettingsScreen() {
           value={showOriginals}
           onValueChange={setShowOriginals}
         />
+        <SettingsRow
+          icon="planet-outline"
+          label={t('settings.sources')}
+          description={t('settings.sources.help')}
+          onPress={() => router.push('/source/discover')}
+        />
       </SettingsSection>
 
       <SettingsSection title={t('settings.grind')}>

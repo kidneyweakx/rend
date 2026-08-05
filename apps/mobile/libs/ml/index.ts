@@ -8,4 +8,5 @@ export type {
   EmbeddingOutcome,
   PostEmbeddingInput,
   ReadyEmbeddingArtifactManifest,
+  RuleEmbeddingInput,
 } from "./types";

@@ -44,6 +44,7 @@ export const ALGORITHM_TABLES = [
   "cup_history",
   "lane_cursors",
   "post_embeddings",
+  "rule_embeddings",
   "info_subscriptions",
   "inbox_items",
 ] as const;
@@ -55,6 +56,7 @@ export const ALGORITHM_CACHE_TABLES = [
   "cup_history",
   "lane_cursors",
   "post_embeddings",
+  "rule_embeddings",
 ] as const;
 
 const SCHEMA = `
@@ -157,6 +159,24 @@ CREATE TABLE IF NOT EXISTS post_embeddings (
 -- The 1000-row LRU (§13.2) evicts by \`computed_at\`.
 CREATE INDEX IF NOT EXISTS post_embeddings_lru
   ON post_embeddings (profile_key, computed_at);
+
+-- Query vectors for user-owned semantic toppings and avoids. The target text
+-- is part of the key so replacing a rule target under the same id cannot read
+-- a stale vector. These rows share the profile/model partition and retention
+-- semantics of post_embeddings, but are kept separate from post ids.
+CREATE TABLE IF NOT EXISTS rule_embeddings (
+  profile_key   TEXT NOT NULL,
+  rule_id       TEXT NOT NULL,
+  target        TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  dimension     INTEGER NOT NULL,
+  embedding     BLOB NOT NULL,
+  computed_at   INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, rule_id, target, model_version)
+);
+
+CREATE INDEX IF NOT EXISTS rule_embeddings_lru
+  ON rule_embeddings (profile_key, computed_at);
 
 -- Which toppings are worth an inbox item (§7.5). Created here so later phases
 -- have somewhere to land; nothing in this layer implements the behaviour.

@@ -16,10 +16,10 @@ import {
   type EmbeddingAdapter,
 } from "../ml/embedding-adapter";
 import type {
-  EmbeddingInput,
   EmbeddingModelState,
   EmbeddingOutcome,
   PostEmbeddingInput,
+  RuleEmbeddingInput,
   RulesFallbackReason,
 } from "../ml/types";
 
@@ -48,7 +48,8 @@ export interface LocalPipelineOptions {
   embeddingAdapter?: Pick<
     EmbeddingAdapter,
     "getState" | "embedPosts" | "embedBatch"
-  >;
+  > &
+    Partial<Pick<EmbeddingAdapter, "embedRules">>;
   limit?: number;
   semanticAvoidThreshold?: number;
 }
@@ -211,13 +212,17 @@ async function readSemanticStage(
     };
   }
 
-  const ruleInputs: EmbeddingInput[] = rules.map(({ text }) => ({
-    role: "query",
+  const ruleInputs: RuleEmbeddingInput[] = rules.map(({ id, text }) => ({
+    ruleId: id,
     text,
   }));
   let ruleOutcomes: EmbeddingOutcome[];
   try {
-    ruleOutcomes = await adapter.embedBatch(ruleInputs);
+    ruleOutcomes = adapter.embedRules
+      ? await adapter.embedRules(ruleInputs)
+      : await adapter.embedBatch(
+          ruleInputs.map(({ text }) => ({ role: "query", text })),
+        );
   } catch {
     const state = readAdapterState(adapter);
     return {

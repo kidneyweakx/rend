@@ -1,6 +1,6 @@
 import type { AlgorithmDatabase } from "../algorithm/types";
 import { embeddingFromBytes, embeddingToBytes } from "./embedding-bytes";
-import type { EmbeddingCache } from "./types";
+import type { EmbeddingCache, RuleEmbeddingCache } from "./types";
 
 interface EmbeddingRow {
   dimension: number;
@@ -25,7 +25,7 @@ interface EmbeddingRow {
  * `database` is a thunk so constructing this opens nothing — the adapter is
  * built during app start and must do no I/O until `initialize()`.
  */
-export class SqliteEmbeddingCache implements EmbeddingCache {
+export class SqliteEmbeddingCache implements EmbeddingCache, RuleEmbeddingCache {
   readonly #database: () => Promise<AlgorithmDatabase>;
   readonly #profileKey: string;
 
@@ -89,6 +89,61 @@ export class SqliteEmbeddingCache implements EmbeddingCache {
     return stored;
   }
 
+  async getRule(
+    ruleId: string,
+    text: string,
+    modelVersion: string,
+  ): Promise<Float32Array | null> {
+    const database = await this.#database();
+    const row = await database.getFirstAsync<EmbeddingRow>(
+      `SELECT dimension, embedding
+       FROM rule_embeddings
+       WHERE profile_key = ? AND rule_id = ? AND target = ? AND model_version = ?`,
+      [this.#profileKey, ruleId, text, modelVersion],
+    );
+    if (!row) return null;
+    try {
+      const embedding = embeddingFromBytes(row.embedding);
+      if (embedding.length !== row.dimension)
+        throw new Error("Stored rule embedding dimension mismatch");
+      return embedding;
+    } catch {
+      await database.runAsync(
+        `DELETE FROM rule_embeddings
+         WHERE profile_key = ? AND rule_id = ? AND target = ? AND model_version = ?`,
+        [this.#profileKey, ruleId, text, modelVersion],
+      );
+      return null;
+    }
+  }
+
+  async putRule(
+    ruleId: string,
+    text: string,
+    modelVersion: string,
+    embedding: Float32Array,
+  ): Promise<Float32Array> {
+    const database = await this.#database();
+    await database.runAsync(
+      `INSERT OR IGNORE INTO rule_embeddings
+         (profile_key, rule_id, target, model_version, dimension, embedding, computed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        this.#profileKey,
+        ruleId,
+        text,
+        modelVersion,
+        embedding.length,
+        embeddingToBytes(embedding),
+        Date.now(),
+      ],
+    );
+    const stored = await this.getRule(ruleId, text, modelVersion);
+    if (!stored)
+      throw new Error("Rule embedding cache write did not produce a readable row");
+    return stored;
+  }
+
   /**
    * Scoped to this profile, like everything else here.
    *
@@ -101,6 +156,10 @@ export class SqliteEmbeddingCache implements EmbeddingCache {
     const database = await this.#database();
     await database.runAsync(
       "DELETE FROM post_embeddings WHERE profile_key = ? AND model_version = ?",
+      [this.#profileKey, modelVersion],
+    );
+    await database.runAsync(
+      "DELETE FROM rule_embeddings WHERE profile_key = ? AND model_version = ?",
       [this.#profileKey, modelVersion],
     );
   }

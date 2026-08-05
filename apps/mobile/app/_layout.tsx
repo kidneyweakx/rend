@@ -7,6 +7,7 @@ import { routeAccess } from '../libs/auth/route-access';
 import { useGuest } from '../libs/auth/use-guest';
 import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
+import { GuestMergePrompt } from '../components/cups/GuestMergePrompt';
 
 /**
  * Providers only. Anything that needs the theme has to live below
@@ -82,7 +83,8 @@ function RootNavigator() {
             account: **an unguarded screen is a candidate initial route.** On a
             fresh install nothing else here is rendered — no session, no guest
             choice yet — so an unguarded `source/discover` won, and the app
-            opened straight onto the server directory instead of sign-in. */}
+            opened straight onto the server directory instead of sign-in. The
+            Settings screen is now the technical source entry point. */}
         <Stack.Protected guard={access.browseSources}>
           <Stack.Screen name="source/discover" options={{ title: t('directory.title') }} />
           <Stack.Screen name="source/[id]" options={{ title: t('sources.title') }} />
@@ -98,6 +100,7 @@ function RootNavigator() {
           <Stack.Screen name="sign-in" options={{ headerShown: false }} />
         </Stack.Protected>
       </Stack>
+      <GuestMergePrompt />
     </>
   );
 }

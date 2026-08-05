@@ -10,6 +10,11 @@ export interface PostEmbeddingInput {
   text: string;
 }
 
+export interface RuleEmbeddingInput {
+  ruleId: string;
+  text: string;
+}
+
 export interface TokenizedBatch {
   attentionMask: number[];
   batchSize: number;
@@ -81,6 +86,21 @@ export interface EmbeddingCache {
     embedding: Float32Array,
   ): Promise<Float32Array>;
   clearModelVersion(modelVersion: string): Promise<void>;
+}
+
+/** Persistent cache for user-owned topping/avoid query vectors. */
+export interface RuleEmbeddingCache {
+  getRule(
+    ruleId: string,
+    text: string,
+    modelVersion: string,
+  ): Promise<Float32Array | null>;
+  putRule(
+    ruleId: string,
+    text: string,
+    modelVersion: string,
+    embedding: Float32Array,
+  ): Promise<Float32Array>;
 }
 
 export interface ManifestModel {

@@ -5,6 +5,7 @@ import type {
   EmbeddingCache,
   EmbeddingModelRuntime,
   EmbeddingModelSession,
+  RuleEmbeddingCache,
   TokenizedBatch,
   Tokenizer,
 } from "./types";
@@ -28,7 +29,7 @@ function createTokenizer(overrides: Partial<Tokenizer> = {}): Tokenizer {
   };
 }
 
-function createCache(): EmbeddingCache & { writes: string[] } {
+function createCache(): EmbeddingCache & RuleEmbeddingCache & { writes: string[] } {
   const values = new Map<string, Float32Array>();
   const writes: string[] = [];
   return {
@@ -38,6 +39,17 @@ function createCache(): EmbeddingCache & { writes: string[] } {
     },
     async put(postId, modelVersion, embedding) {
       const key = `${modelVersion}:${postId}`;
+      if (!values.has(key)) {
+        values.set(key, embedding);
+        writes.push(key);
+      }
+      return values.get(key) ?? embedding;
+    },
+    async getRule(ruleId, text, modelVersion) {
+      return values.get(`${modelVersion}:rule:${ruleId}:${text}`) ?? null;
+    },
+    async putRule(ruleId, text, modelVersion, embedding) {
+      const key = `${modelVersion}:rule:${ruleId}:${text}`;
       if (!values.has(key)) {
         values.set(key, embedding);
         writes.push(key);
@@ -59,6 +71,7 @@ function createHarness(options?: {
   chunkSize?: number;
 }) {
   let createCount = 0;
+  let releaseCount = 0;
   let runCount = 0;
   let yieldCount = 0;
   const session: EmbeddingModelSession = {
@@ -74,7 +87,9 @@ function createHarness(options?: {
         )
       );
     },
-    async release() {},
+    async release() {
+      releaseCount += 1;
+    },
   };
   const runtime: EmbeddingModelRuntime = {
     async createSession() {
@@ -101,6 +116,7 @@ function createHarness(options?: {
   const adapter = new EmbeddingAdapter({
     artifactProvider,
     cache,
+    ruleCache: cache,
     chunkSize: options?.chunkSize ?? 2,
     manifest: readyManifest,
     runtime,
@@ -116,6 +132,9 @@ function createHarness(options?: {
     counts: {
       get creates() {
         return createCount;
+      },
+      get releases() {
+        return releaseCount;
       },
       get runs() {
         return runCount;
@@ -133,6 +152,43 @@ describe("EmbeddingAdapter", () => {
 
     expect(harness.adapter.getState()).toEqual({ kind: "idle" });
     expect(harness.counts.creates).toBe(0);
+  });
+
+  test("release waits for in-flight initialization and closes its late session", async () => {
+    let finishPrepare!: () => void;
+    const preparing = new Promise<void>((resolve) => {
+      finishPrepare = resolve;
+    });
+    const harness = createHarness({
+      artifactProvider: {
+        async prepare() {
+          await preparing;
+          return {
+            kind: "ready",
+            files: {
+              model: { byteSize: 10, path: "/persistent/model.onnx" },
+              tokenizerConfig: {
+                byteSize: 2,
+                path: "/persistent/tokenizer_config.json",
+              },
+              vocabulary: { byteSize: 3, path: "/persistent/vocab.txt" },
+            },
+          };
+        },
+      },
+    });
+
+    const initializing = harness.adapter.initialize();
+    const releasing = harness.adapter.release();
+    await Promise.resolve();
+    expect(harness.counts.creates).toBe(0);
+
+    finishPrepare();
+    await Promise.all([initializing, releasing]);
+
+    expect(harness.counts.creates).toBe(1);
+    expect(harness.counts.releases).toBe(1);
+    expect(harness.adapter.getState()).toEqual({ kind: "idle" });
   });
 
   test("surfaces an unreadable bundled artifact without creating a session", async () => {
@@ -295,6 +351,29 @@ describe("EmbeddingAdapter", () => {
       `${readyManifest.model.version}:post-1`,
       `${readyManifest.model.version}:post-2`,
       `${readyManifest.model.version}:post-3`,
+    ]);
+  });
+
+  test("caches rule vectors by rule id and target text, including concurrent callers", async () => {
+    const harness = createHarness();
+    await harness.adapter.initialize();
+
+    const input = { ruleId: "topping-coffee", text: "咖啡" };
+    const [first, second] = await Promise.all([
+      harness.adapter.embedRules([input]),
+      harness.adapter.embedRules([input]),
+    ]);
+    const changed = await harness.adapter.embedRules([
+      { ...input, text: "茶" },
+    ]);
+
+    expect(first[0]?.kind).toBe("embedding");
+    expect(second[0]?.kind).toBe("embedding");
+    expect(changed[0]?.kind).toBe("embedding");
+    expect(harness.counts.runs).toBe(2);
+    expect(harness.cache.writes).toEqual([
+      `${readyManifest.model.version}:rule:topping-coffee:咖啡`,
+      `${readyManifest.model.version}:rule:topping-coffee:茶`,
     ]);
   });
 

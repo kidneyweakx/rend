@@ -67,6 +67,12 @@ async function seedAlgorithmState(
     [profileKey, post.id, new Uint8Array([1, 2])],
   );
   await db.runAsync(
+    `INSERT INTO rule_embeddings
+       (profile_key, rule_id, target, model_version, dimension, embedding, computed_at)
+     VALUES (?, ?, '咖啡', 'model-v1', 2, ?, 1)`,
+    [profileKey, `rule-${suffix}`, new Uint8Array([1, 2])],
+  );
+  await db.runAsync(
     `INSERT INTO info_subscriptions
        (profile_key, cup_id, topping_id, os_alert_enabled, created_at)
      VALUES (?, ?, ?, 1, 1)`,

@@ -9,6 +9,8 @@ import type {
   EmbeddingOutcome,
   PostEmbeddingInput,
   ReadyEmbeddingArtifactManifest,
+  RuleEmbeddingCache,
+  RuleEmbeddingInput,
   RulesFallbackReason,
   Tokenizer,
   TokenizerProvider,
@@ -20,6 +22,7 @@ export interface EmbeddingAdapterOptions {
   chunkSize?: number;
   manifest: EmbeddingArtifactManifest;
   runtime: EmbeddingModelRuntime;
+  ruleCache?: RuleEmbeddingCache;
   tokenizer: Tokenizer | TokenizerProvider;
   yieldToHost?: () => Promise<void>;
 }
@@ -31,6 +34,13 @@ interface OwnedPostComputation {
   post: PostEmbeddingInput;
   promise: Promise<EmbeddingOutcome>;
   resolve: (outcome: EmbeddingOutcome) => void;
+}
+
+interface OwnedRuleComputation {
+  key: string;
+  promise: Promise<EmbeddingOutcome>;
+  resolve: (outcome: EmbeddingOutcome) => void;
+  rule: RuleEmbeddingInput;
 }
 
 const DEFAULT_CHUNK_SIZE = 8;
@@ -76,6 +86,8 @@ export class EmbeddingAdapter {
   readonly #listeners = new Set<StateListener>();
   readonly #manifest: EmbeddingArtifactManifest;
   readonly #postInFlight = new Map<string, Promise<EmbeddingOutcome>>();
+  readonly #ruleCache: RuleEmbeddingCache | null;
+  readonly #ruleInFlight = new Map<string, Promise<EmbeddingOutcome>>();
   readonly #runtime: EmbeddingModelRuntime;
   #tokenizer: Tokenizer | null;
   readonly #tokenizerContract: Tokenizer | TokenizerProvider;
@@ -94,6 +106,7 @@ export class EmbeddingAdapter {
     this.#chunkSize = chunkSize;
     this.#manifest = options.manifest;
     this.#runtime = options.runtime;
+    this.#ruleCache = options.ruleCache ?? null;
     this.#tokenizer =
       "encodeBatch" in options.tokenizer ? options.tokenizer : null;
     this.#tokenizerContract = options.tokenizer;
@@ -215,7 +228,44 @@ export class EmbeddingAdapter {
     return Promise.all(computations);
   }
 
+  /**
+   * Embed user-owned topping/avoid rules with a persistent, text-aware cache.
+   * The text is part of the cache identity so replacing a target under an
+   * existing rule id cannot reuse a vector from the previous target.
+   */
+  embedRules(rules: readonly RuleEmbeddingInput[]): Promise<EmbeddingOutcome[]> {
+    if (rules.length === 0) return Promise.resolve([]);
+    if (!this.#ruleCache) {
+      return this.embedBatch(
+        rules.map(({ text }) => ({ role: "query" as const, text })),
+      );
+    }
+
+    const owned: OwnedRuleComputation[] = [];
+    const computations = rules.map((rule) => {
+      const key = `${this.#manifest.model.version}\u0000${rule.ruleId}\u0000${rule.text}`;
+      const existing = this.#ruleInFlight.get(key);
+      if (existing) return existing;
+
+      let resolve!: (outcome: EmbeddingOutcome) => void;
+      const promise = new Promise<EmbeddingOutcome>((complete) => {
+        resolve = complete;
+      });
+      this.#ruleInFlight.set(key, promise);
+      owned.push({ key, promise, resolve, rule });
+      return promise;
+    });
+
+    if (owned.length > 0) void this.#resolveRuleComputations(owned);
+    return Promise.all(computations);
+  }
+
   async release(): Promise<void> {
+    // Initialization can be in flight when a screen unmounts. Wait for it so
+    // a session created by the late completion is released as well; otherwise
+    // a draft edit could leave an ORT session alive after its preview went
+    // away.
+    await this.#initializePromise?.catch(() => undefined);
     const session = this.#session;
     this.#session = null;
     if (session) await session.release();
@@ -289,6 +339,82 @@ export class EmbeddingAdapter {
       for (const computation of computations) {
         if (this.#postInFlight.get(computation.key) === computation.promise) {
           this.#postInFlight.delete(computation.key);
+        }
+      }
+    }
+  }
+
+  async #resolveRuleComputations(
+    computations: readonly OwnedRuleComputation[],
+  ): Promise<void> {
+    const cache = this.#ruleCache;
+    if (!cache) return;
+
+    const uncached: OwnedRuleComputation[] = [];
+    try {
+      for (const computation of computations) {
+        try {
+          const cached = await cache.getRule(
+            computation.rule.ruleId,
+            computation.rule.text,
+            this.#manifest.model.version,
+          );
+          if (cached) {
+            validateEmbedding(cached, this.#manifest.model.embeddingDimension);
+            computation.resolve({
+              embedding: cached,
+              kind: "embedding",
+              modelVersion: this.#manifest.model.version,
+            });
+          } else {
+            uncached.push(computation);
+          }
+        } catch {
+          computation.resolve({
+            kind: "rules_fallback",
+            reason: "cache_error",
+          });
+        }
+      }
+
+      const outcomes = await this.embedBatch(
+        uncached.map(({ rule }) => ({ role: "query", text: rule.text })),
+      );
+      for (let index = 0; index < uncached.length; index += 1) {
+        const computation = uncached[index];
+        const outcome = outcomes[index];
+        if (!computation) continue;
+        if (!outcome || outcome.kind !== "embedding") {
+          computation.resolve(
+            outcome ?? { kind: "rules_fallback", reason: "not_ready" },
+          );
+          continue;
+        }
+
+        try {
+          const stored = await cache.putRule(
+            computation.rule.ruleId,
+            computation.rule.text,
+            this.#manifest.model.version,
+            outcome.embedding,
+          );
+          validateEmbedding(stored, this.#manifest.model.embeddingDimension);
+          computation.resolve({ ...outcome, embedding: stored });
+        } catch {
+          computation.resolve({
+            kind: "rules_fallback",
+            reason: "cache_error",
+          });
+        }
+      }
+    } catch {
+      for (const computation of computations) {
+        computation.resolve({ kind: "rules_fallback", reason: "throw" });
+      }
+    } finally {
+      for (const computation of computations) {
+        if (this.#ruleInFlight.get(computation.key) === computation.promise) {
+          this.#ruleInFlight.delete(computation.key);
         }
       }
     }

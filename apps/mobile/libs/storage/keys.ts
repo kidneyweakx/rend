@@ -11,6 +11,8 @@ export const PREF_KEYS = {
    * being real, which is how a guest ends up posting.
    */
   guest: 'session.guest.v1',
+  /** A visible, one-time guest → account cup merge prompt. */
+  guestMergePending: 'cups.guestMerge.pending.v1',
   themeId: 'theme.id',
   themeMode: 'theme.mode',
   customAccent: 'theme.customAccent',

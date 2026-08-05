@@ -40,18 +40,30 @@ function StateBadge({ emoji }: { emoji: string }) {
   );
 }
 
-export function FeedEmpty({ onCompose }: { onCompose: () => void }) {
+export function FeedEmpty({
+  filtered,
+  onAdjust,
+  onCompose,
+}: {
+  filtered?: boolean;
+  onAdjust?: () => void;
+  onCompose: () => void;
+}) {
   const t = useT();
+  const action = filtered && onAdjust ? onAdjust : onCompose;
   return (
     <View style={styles.centered}>
       <StateBadge emoji="☁️" />
       <ThemedText variant="headlineMedium" style={styles.center}>
-        {t('feed.empty.title')}
+        {t(filtered ? 'feed.empty.filtered.title' : 'feed.empty.title')}
       </ThemedText>
       <ThemedText variant="bodyMedium" tone="secondary" style={styles.center}>
-        {t('feed.empty.body')}
+        {t(filtered ? 'feed.empty.filtered.body' : 'feed.empty.body')}
       </ThemedText>
-      <ThemedButton label={t('feed.empty.action')} onPress={onCompose} />
+      <ThemedButton
+        label={t(filtered ? 'feed.empty.filtered.action' : 'feed.empty.action')}
+        onPress={action}
+      />
     </View>
   );
 }
@@ -78,6 +90,28 @@ export function FeedEnd() {
     <ThemedText variant="caption" tone="tertiary" style={[styles.center, styles.end]}>
       {t('feed.end')}
     </ThemedText>
+  );
+}
+
+export function FeedModelFallback({ reason }: { reason: string }) {
+  const { theme } = useTheme();
+  const t = useT();
+  const reasonKey = `feed.modelFallback.reason.${reason}` as TranslationKey;
+  return (
+    <View
+      accessibilityRole="alert"
+      style={[
+        styles.fallback,
+        { backgroundColor: theme.background.tertiary },
+      ]}
+    >
+      <ThemedText variant="titleSmall">
+        {t("feed.modelFallback.title")}
+      </ThemedText>
+      <ThemedText variant="bodySmall" tone="secondary">
+        {t("feed.modelFallback.detail", { reason: t(reasonKey) })}
+      </ThemedText>
+    </View>
   );
 }
 
@@ -112,5 +146,12 @@ const styles = StyleSheet.create({
   },
   end: {
     paddingVertical: Spacing.xl,
+  },
+  fallback: {
+    gap: Spacing.xxs,
+    marginHorizontal: Spacing.screenPadding,
+    marginTop: Spacing.xs,
+    padding: Spacing.sm,
+    borderRadius: Radius.md,
   },
 });

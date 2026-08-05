@@ -544,6 +544,31 @@ describe("reading candidates", () => {
     );
   });
 
+  test("supports a stable offset for scanning beyond locally filtered rows", async () => {
+    const db = await createTestDatabase();
+    const posts = [
+      makePost({ createdAt: NOW - 1000, id: "p_new" }),
+      makePost({ createdAt: NOW - 2000, id: "p_mid" }),
+      makePost({ createdAt: NOW - 3000, id: "p_old" }),
+    ];
+    await mergeCandidates(
+      db,
+      A,
+      posts.map((post) => makeCandidate(post)),
+      NOW,
+    );
+
+    const entries = await readCandidates(db, A, {
+      cupId: CUP,
+      limit: 1,
+      offset: 1,
+      now: NOW,
+      windowMs: WINDOW,
+    });
+
+    expect(entries.map((entry) => entry.post.id)).toEqual(["p_mid"]);
+  });
+
   test("keeps every reason on the last post inside the limit", async () => {
     const db = await createTestDatabase();
     const boundary = makePost({ createdAt: NOW - 2000 });

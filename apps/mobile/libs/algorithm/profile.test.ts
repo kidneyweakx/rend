@@ -122,6 +122,12 @@ describe("clearProfile", () => {
         [profileKey, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])],
       );
       await db.runAsync(
+        `INSERT INTO rule_embeddings
+           (profile_key, rule_id, target, model_version, dimension, embedding, computed_at)
+         VALUES (?, 'rule', '咖啡', 'v1', 2, ?, 1)`,
+        [profileKey, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])],
+      );
+      await db.runAsync(
         `INSERT INTO info_subscriptions (profile_key, cup_id, topping_id, created_at)
          VALUES (?, 'cup', 'topping', 1)`,
         [profileKey],

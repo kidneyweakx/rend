@@ -34,11 +34,13 @@ export function createMobileEmbeddingAdapter(
 ): EmbeddingAdapter {
   const manifest = embeddingArtifactManifest;
   if (manifest.buildStatus !== "ready") {
+    const cache = new SqliteEmbeddingCache(options);
     return new EmbeddingAdapter({
       artifactProvider: unbuiltArtifactProvider,
-      cache: new SqliteEmbeddingCache(options),
+      cache,
       manifest,
       runtime: new OrtEmbeddingRuntime(),
+      ruleCache: cache,
       tokenizer: {
         encodeBatch() {
           throw new Error("Unbuilt tokenizer cannot encode");
@@ -49,13 +51,15 @@ export function createMobileEmbeddingAdapter(
     });
   }
 
+  const cache = new SqliteEmbeddingCache(options);
   return new EmbeddingAdapter({
     artifactProvider: new VerifiedArtifactProvider(
       new ExpoArtifactFileStore(manifest),
     ),
-    cache: new SqliteEmbeddingCache(options),
+    cache,
     manifest,
     runtime: new OrtEmbeddingRuntime(),
+    ruleCache: cache,
     tokenizer: new MobileTokenizerProvider(manifest),
   });
 }
