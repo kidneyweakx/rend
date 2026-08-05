@@ -1,0 +1,8 @@
+{
+  "android": {
+    "package": "com.kidney.xrend"
+  },
+  "ios": {
+    "bundleIdentifier": "com.kidney.xrend"
+  }
+}

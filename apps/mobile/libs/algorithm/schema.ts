@@ -1,0 +1,189 @@
+// `xrend.algorithm.db` — the SQLite half of the local pipeline (§13.1).
+//
+// MMKV is the window, SQLite is the inventory, and the two never store the same
+// thing. What lives here is everything that grows, needs retention or a range
+// query, and has to be written inside a transaction: the candidate reservoir,
+// its delivery reasons, per-cup shown/dismissed history, lane cursors, post
+// embeddings, info subscriptions and the local info inbox.
+//
+// ## `profile_key` is in every primary key, not just every table
+//
+// §6.1 is not "keep the accounts tidy", it is "account A and account B, and
+// guest and account, must never be able to read each other's rows". A column
+// alone would leave that to whoever writes the next `WHERE` clause. Putting it
+// first in every primary key and every index means the correct query is also
+// the fast one, and a query that forgot it does not merely leak — it does a
+// full scan, which is the kind of mistake that shows up.
+//
+// ## No `WITHOUT ROWID`
+//
+// Tempting for pure primary-key lookups, but three of these tables are swept by
+// "keep the newest N", and `DELETE ... WHERE rowid IN (SELECT rowid ... LIMIT -1
+// OFFSET n)` is the only form of that which is exact. A retention bound that
+// keeps "about 1000" is a bound nobody can test.
+
+import type { AlgorithmDatabase } from "./types";
+
+/**
+ * Create everything, idempotently.
+ *
+ * Safe to run on every open: `IF NOT EXISTS` throughout, and no migration step
+ * exists yet because there is no deployed version of this database to migrate
+ * from. The embedding table used to live in a separate `embedding-prototype.db`
+ * with no `profile_key`; that was Phase 0 scaffolding and is simply abandoned —
+ * embeddings are a cache, so the cost of not migrating it is one recompute.
+ */
+export async function applySchema(db: AlgorithmDatabase): Promise<void> {
+  await db.execAsync(SCHEMA);
+}
+
+/** Every table this database owns, newest-first in the order they are swept. */
+export const ALGORITHM_TABLES = [
+  "candidate_reasons",
+  "candidates",
+  "cup_history",
+  "lane_cursors",
+  "post_embeddings",
+  "info_subscriptions",
+  "inbox_items",
+] as const;
+
+/** Regenerable state removed by Settings → Clear cache, not user declarations. */
+export const ALGORITHM_CACHE_TABLES = [
+  "candidate_reasons",
+  "candidates",
+  "cup_history",
+  "lane_cursors",
+  "post_embeddings",
+] as const;
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+
+-- The candidate reservoir. One row per post per profile; the body is the wire
+-- \`Post\` as JSON, because nothing in it is queried — the ranker reads the
+-- whole post or none of it.
+CREATE TABLE IF NOT EXISTS candidates (
+  profile_key TEXT NOT NULL,
+  post_id     TEXT NOT NULL,
+  -- Lifted out of the body so that withdrawing a blocked author is one
+  -- statement instead of parsing every stored post to find out who wrote it.
+  author_id   TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  -- The post's own timestamp. Ranking freshness and the 7-day outer bound.
+  created_at  INTEGER NOT NULL,
+  -- When this device received it. The reservoir's primary retention clock
+  -- (§13.2) and the window \`readCandidates\` filters on.
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, post_id)
+);
+
+-- The 48-hour window and the "keep newest 2000" cap both order by arrival, and
+-- so does every read that asks "what is still fresh for this profile".
+CREATE INDEX IF NOT EXISTS candidates_received
+  ON candidates (profile_key, received_at);
+
+-- Handing the ranker a bounded, freshest-first slice, and the 7-day outer bound
+-- in \`retention.ts\`.
+CREATE INDEX IF NOT EXISTS candidates_created
+  ON candidates (profile_key, created_at);
+
+-- \`removeAuthors()\` — a block invalidation names an author, not posts.
+CREATE INDEX IF NOT EXISTS candidates_author
+  ON candidates (profile_key, author_id);
+
+-- Delivery reasons are a relation, not a JSON column on \`candidates\`.
+--
+-- §5.3: one post arriving on several lanes is stored once and keeps every
+-- reason. As a blob that would mean read-modify-write on every merge, with two
+-- concurrent lanes able to clobber each other's reason. As rows it is an upsert
+-- per reason and the union is whatever survived.
+CREATE TABLE IF NOT EXISTS candidate_reasons (
+  profile_key TEXT NOT NULL,
+  post_id     TEXT NOT NULL,
+  -- Derived from the reason's identity (\`following:<label>\`,
+  -- \`subscribed_source:<id>\`, \`explore\`) so re-delivery updates in place
+  -- instead of accumulating duplicates of the same lane.
+  reason_key  TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  PRIMARY KEY (profile_key, post_id, reason_key)
+);
+
+-- Reads are always "reasons for these post ids", which the primary key's
+-- (profile_key, post_id) prefix already serves. No second index.
+
+-- Per-cup shown/dismissed. §6.1: deleting a cup must not touch the shared
+-- candidates, so this is the only place a cup's own state lives.
+CREATE TABLE IF NOT EXISTS cup_history (
+  profile_key TEXT NOT NULL,
+  cup_id      TEXT NOT NULL,
+  post_id     TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('shown', 'dismissed')),
+  at          INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, cup_id, post_id)
+);
+
+-- The 7-day history sweep (§13.2). Reads go through the primary key.
+CREATE INDEX IF NOT EXISTS cup_history_at
+  ON cup_history (profile_key, at);
+
+-- Three lane cursors plus the policy cursor. Four rows per profile, forever.
+CREATE TABLE IF NOT EXISTS lane_cursors (
+  profile_key   TEXT NOT NULL,
+  lane          TEXT NOT NULL
+                CHECK (lane IN ('following', 'channels', 'explore', 'policy')),
+  cursor        TEXT,
+  exhausted     INTEGER NOT NULL DEFAULT 0,
+  -- Measured, nullable, never absent: a lane that omits it is a lane that
+  -- truncated without saying so.
+  covered_since INTEGER,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, lane)
+);
+
+-- Post embeddings (§13.1). Moved here from \`embedding-prototype.db\` and given
+-- a \`profile_key\`: the model artifact is shared across profiles, its output
+-- about a specific profile's candidates is not.
+CREATE TABLE IF NOT EXISTS post_embeddings (
+  profile_key   TEXT NOT NULL,
+  post_id       TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  dimension     INTEGER NOT NULL,
+  embedding     BLOB NOT NULL,
+  computed_at   INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, post_id, model_version)
+);
+
+-- The 1000-row LRU (§13.2) evicts by \`computed_at\`.
+CREATE INDEX IF NOT EXISTS post_embeddings_lru
+  ON post_embeddings (profile_key, computed_at);
+
+-- Which toppings are worth an inbox item (§7.5). Created here so later phases
+-- have somewhere to land; nothing in this layer implements the behaviour.
+CREATE TABLE IF NOT EXISTS info_subscriptions (
+  profile_key      TEXT NOT NULL,
+  cup_id           TEXT NOT NULL,
+  topping_id       TEXT NOT NULL,
+  -- User intent only. The OS permission state is the authority (§7.5).
+  os_alert_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, cup_id, topping_id)
+);
+
+-- The local info inbox (§15.2). One item per post per device — the primary key
+-- is what enforces 「同一 post 在同一裝置只產生一個 item」, and \`cup_ids\`
+-- holds every cup it matched so the item can deep-link to the best one.
+CREATE TABLE IF NOT EXISTS inbox_items (
+  profile_key    TEXT NOT NULL,
+  post_id        TEXT NOT NULL,
+  cup_ids        TEXT NOT NULL,
+  primary_cup_id TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  read_at        INTEGER,
+  PRIMARY KEY (profile_key, post_id)
+);
+
+-- 30 days or 100 items, whichever hits first (§13.2). Both order by arrival.
+CREATE INDEX IF NOT EXISTS inbox_items_created
+  ON inbox_items (profile_key, created_at);
+`;

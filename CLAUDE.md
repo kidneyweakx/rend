@@ -10,7 +10,8 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 - **Domain 邏輯的唯一來源是 `packages/core`。** 降溫器、熱度偵測、宵夜時間、防捲計時、valibot schema 都在那裡。App 和 API 呼叫同一份函式 — 這是為什麼 compose 畫面的預覽跟伺服器實際存下來的字一模一樣。不要在 app 或 api 裡重寫一份。
 - **Never read, print, or commit**: `apps/api/.dev.vars`（本機 secrets）、任何 `.env*`。`.dev.vars.example` 和 `.env.example` 才是可以動的。
 - **Verify before claiming done**: `bun run check-types && bun run test`。動到 `packages/core` 或 `apps/api/src/rank` 的話，測試一定要跟著改。
-- **MMKV 需要 native build。** `bun run ios` / `bun run android`，Expo Go 跑不起來（MMKV 是 Nitro module）。
+- **MMKV 需要 native build。** `bun run ios` / `bun run android`，Expo Go 跑不起來（MMKV 是 Nitro module）。`expo-sqlite` 和 `onnxruntime-react-native` 也是原生模組，同樣的限制。
+- **開工前先讀 `docs/specs/`。** 目前在做的大改是 `2026-08-05-client-owned-feed-cups-design.md`（演算法搬到 client、杯子／配方 UX）。它的 §21.2 是決策紀錄 —— 那張表推翻了本文件的一部分描述，衝突時**以 spec 為準**，並回頭修這裡。
 
 ## Layout
 
@@ -380,7 +381,11 @@ Token 是 `<userId>.<epoch>.<HMAC("<userId>.<epoch>")>`。那個 epoch 存在帳
 - **不動憑證。** 這是結束 session，不是移除掉在那支手機上的 passkey —— 那是同一個畫面裡另一個刻意的動作，而且最後一組拒絕移除。
 - **`token_epoch` 有 schema default 0。** 新欄位也要在 migration 裡給安全預設，避免部署後把既有 session 全部拒絕。
 
-App 端用 `<Stack.Protected guard={session !== null}>`，session 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定是 app 還是登入畫面，不會閃。
+App 端的守門在 `libs/auth/route-access.ts` 的 `routeAccess({ signedIn, guest })`，**每個 `<Stack.Protected>` 的 guard 都從那一份推導** —— 不是散在各畫面的 `session !== null`。漏掉守門的畫面會變成候選 initial route，第一次啟動就曾經因此直接開在伺服器目錄上。
+
+- `session` 從 MMKV 同步讀（`useSession()`），所以第一幀就已經決定畫哪一邊，不會閃。
+- **訪客模式是真的**（`useGuest()`，「先看看」）：`access.tabs` 和 `access.signIn` 對訪客**同時為真**，所以想寫入的時候登入畫面是疊上來，而不是把底下的 app 換掉。
+- 因此「沒有 session」不等於「看不到東西」。任何假設「進得了 tabs 就一定有帳號」的程式碼都是錯的。
 
 ### 刪除帳號（`apps/api/src/account/delete.ts`）
 

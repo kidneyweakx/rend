@@ -21,6 +21,10 @@ coverage
 .expo
 android/
 ios/
+!apps/mobile/modules/embedding-benchmark/android/
+!apps/mobile/modules/embedding-benchmark/android/**
+!apps/mobile/modules/embedding-benchmark/ios/
+!apps/mobile/modules/embedding-benchmark/ios/**
 *.jks
 *.p8
 *.p12

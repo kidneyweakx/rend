@@ -20,8 +20,23 @@
 // comes from the row, so moderation state changing (hide, restore) is one
 // `UPDATE` and never rewrites the archived body.
 
-import type { HeatReport, PostCategory, RemoteOrigin } from '@repo/core';
-import { isPostCategory } from '@repo/core';
+import type {
+  CandidateCursorInput,
+  CandidateLane,
+  CandidateNeed,
+  FeedMode,
+  HeatReport,
+  PostCategory,
+  RemoteOrigin,
+} from '@repo/core';
+import {
+  CANDIDATE_INVALIDATIONS_MAX,
+  CANDIDATE_LANES,
+  CANDIDATE_NEED_PER_LANE_MAX,
+  POST_CATEGORIES,
+  allowedCategoriesAt,
+  isPostCategory,
+} from '@repo/core';
 import { newPostId, postKey } from './keys';
 import {
   REACTION_AGGREGATE,
@@ -121,7 +136,10 @@ function parseJson<T>(value: string | null, fallback: T): T {
  * other value comes from the row, which is the one that moderation updates.
  * Null when the window has not expired, in which case the row carries the text.
  */
-function toPost(row: PostRow, body?: { text: string; originalText: string | null } | null): StoredPost {
+function toPost(
+  row: PostRow,
+  body?: { text: string; originalText: string | null } | null
+): StoredPost {
   return {
     id: row.id,
     authorId: row.author_id,
@@ -143,9 +161,9 @@ function toPost(row: PostRow, body?: { text: string; originalText: string | null
   };
 }
 
-function toCandidate(row: Pick<PostRow, 'id' | 'author_id' | 'category' | 'heat' | 'created_at'>):
-  | PostCandidate
-  | null {
+function toCandidate(
+  row: Pick<PostRow, 'id' | 'author_id' | 'category' | 'heat' | 'created_at'>
+): PostCandidate | null {
   if (!isPostCategory(row.category)) return null;
   if (!Number.isFinite(row.heat) || !Number.isFinite(row.created_at)) return null;
   return {
@@ -203,7 +221,6 @@ export async function putPost(store: Store, post: StoredPost): Promise<void> {
  * custom metadata the pre-cutover Worker still reads.
  */
 export async function indexArchivedPost(store: Store, post: StoredPost): Promise<void> {
-
   const writePost = store.db
     .prepare(
       `INSERT INTO posts (${POST_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -214,7 +231,9 @@ export async function indexArchivedPost(store: Store, post: StoredPost): Promise
          softened_by = excluded.softened_by,
          hidden_at = excluded.hidden_at,
          raw = excluded.raw,
-         source_id = excluded.source_id,
+         -- Keep the first acquisition path as the scalar compatibility value.
+         -- post_sources below is authoritative and keeps every later path.
+         source_id = COALESCE(posts.source_id, excluded.source_id),
          remote_json = excluded.remote_json,
          topics_json = excluded.topics_json,
          text = excluded.text,
@@ -243,6 +262,13 @@ export async function indexArchivedPost(store: Store, post: StoredPost): Promise
   const uniqueTopics = [...new Set(post.topics ?? [])];
   await store.db.batch([
     writePost,
+    store.db
+      .prepare(
+        `INSERT INTO post_sources (post_id, source_id)
+         SELECT ?1, ?2 WHERE ?2 IS NOT NULL
+         ON CONFLICT (post_id, source_id) DO NOTHING`
+      )
+      .bind(post.id, post.sourceId ?? null),
     store.db.prepare('DELETE FROM post_topics WHERE post_id = ?').bind(post.id),
     ...uniqueTopics.map((topic) =>
       store.db
@@ -250,6 +276,29 @@ export async function indexArchivedPost(store: Store, post: StoredPost): Promise
         .bind(post.id, topic)
     ),
   ]);
+}
+
+/**
+ * Record another truthful acquisition path for an already-indexed post.
+ *
+ * The `EXISTS` is intentional. An R2 dedupe marker can outlive a deleted D1
+ * post after a partial cleanup; replaying that marker must be a harmless no-op,
+ * not a foreign-key failure. The primary key makes repeated acquisition through
+ * the same source idempotent.
+ */
+export async function associatePostSource(
+  store: Store,
+  postId: string,
+  sourceId: string
+): Promise<void> {
+  await store.db
+    .prepare(
+      `INSERT INTO post_sources (post_id, source_id)
+       SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM posts WHERE id = ?1)
+       ON CONFLICT (post_id, source_id) DO NOTHING`
+    )
+    .bind(postId, sourceId)
+    .run();
 }
 
 /**
@@ -308,8 +357,9 @@ export async function getPosts(store: Store, ids: readonly string[]): Promise<St
     .all<PostRow>();
 
   const resolved = new Map(
-    (await Promise.all(results.map(async (row) => [row.id, await resolve(store, row)] as const)))
-      .filter((entry): entry is [string, StoredPost] => entry[1] !== null)
+    (
+      await Promise.all(results.map(async (row) => [row.id, await resolve(store, row)] as const))
+    ).filter((entry): entry is [string, StoredPost] => entry[1] !== null)
   );
 
   // Ranked order, not row order: `recommend()` decided the sequence and an
@@ -339,7 +389,8 @@ export async function getPostsForViewer(
   {
     publicView = false,
     includeRaw = false,
-  }: { publicView?: boolean; includeRaw?: boolean } = {}
+    hotOnly = false,
+  }: { publicView?: boolean; includeRaw?: boolean; hotOnly?: boolean } = {}
 ): Promise<{ post: StoredPost; reactions: PostReactions }[]> {
   if (ids.length === 0) return [];
 
@@ -361,6 +412,7 @@ export async function getPostsForViewer(
          AND (? = 0 OR ? IS NULL OR p.author_id NOT IN (
                SELECT blocked_id FROM blocks WHERE blocker_id = ?
              ))
+         ${hotOnly ? 'AND p.text IS NOT NULL' : ''}
        GROUP BY p.id`
     )
     // The viewer binds before the ids: `REACTION_AGGREGATE` holds the only `?`
@@ -397,11 +449,30 @@ export async function getPostsForViewer(
  *
  * A run that dies between the two leaves an orphaned body — invisible, because
  * nothing can reach a post whose row is gone. The mirror image of `putPost`.
+ *
+ * The row and its tombstone go in one batch, i.e. one transaction. Deleting
+ * without recording it would leave the post sitting in every device's candidate
+ * reservoir until the local TTL expired — see {@link listCandidateLanes} and
+ * `migrations/0006_candidate_supply.sql`.
+ *
+ * `now` defaults rather than being required because every existing caller is a
+ * route that has no clock of its own; pass one where the caller does.
  */
-export async function deletePost(store: Store, post: StoredPost): Promise<void> {
-  await store.db.prepare('DELETE FROM posts WHERE id = ?').bind(post.id).run();
+export async function deletePost(store: Store, post: StoredPost, now = Date.now()): Promise<void> {
+  await store.db.batch([
+    store.db.prepare('DELETE FROM posts WHERE id = ?').bind(post.id),
+    store.db.prepare(TOMBSTONE_SQL).bind(post.id, now),
+  ]);
   await store.bucket.delete(postKey(post.id));
 }
+
+/**
+ * Idempotent: a delete retried after a partial failure records the same row
+ * again with a fresher timestamp, which is the honest reading — the second
+ * attempt is when the deletion became true for everyone.
+ */
+const TOMBSTONE_SQL = `INSERT INTO post_deletions (post_id, deleted_at) VALUES (?, ?)
+   ON CONFLICT(post_id) DO UPDATE SET deleted_at = excluded.deleted_at`;
 
 export function createPostId(createdAt: number): string {
   return newPostId(createdAt);
@@ -573,13 +644,27 @@ export async function listAllAuthorPostIds(store: Store, userId: string): Promis
  *
  * The rows go in one statement keyed on `author_id`, so nothing here is bounded
  * by how many parameters a query can take.
+ *
+ * Tombstones are written from the rows themselves, before they go, for the same
+ * reason {@link deletePost} writes one: a deleted account whose posts are still
+ * being ranked on somebody's phone is the lie account deletion exists to avoid.
  */
 export async function deleteAuthorPosts(
   store: Store,
   userId: string,
-  postIds: readonly string[]
+  postIds: readonly string[],
+  now = Date.now()
 ): Promise<void> {
-  await store.db.prepare('DELETE FROM posts WHERE author_id = ?').bind(userId).run();
+  await store.db.batch([
+    store.db
+      .prepare(
+        `INSERT INTO post_deletions (post_id, deleted_at)
+         SELECT id, ?2 FROM posts WHERE author_id = ?1
+         ON CONFLICT(post_id) DO UPDATE SET deleted_at = excluded.deleted_at`
+      )
+      .bind(userId, now),
+    store.db.prepare('DELETE FROM posts WHERE author_id = ?').bind(userId),
+  ]);
   // R2 takes at most 1000 keys per call.
   for (let i = 0; i < postIds.length; i += 1000) {
     await store.bucket.delete(postIds.slice(i, i + 1000).map(postKey));
@@ -595,9 +680,9 @@ export async function listSourcePostIds(
 ): Promise<AuthorPostWindow> {
   const { results } = await store.db
     .prepare(
-      `SELECT id FROM posts
-       WHERE source_id = ?1 AND (?2 IS NULL OR id > ?2)
-       ORDER BY id
+      `SELECT post_id AS id FROM post_sources
+       WHERE source_id = ?1 AND (?2 IS NULL OR post_id > ?2)
+       ORDER BY post_id
        LIMIT ?3`
     )
     .bind(sourceId, cursor ?? null, wanted)
@@ -681,6 +766,15 @@ export async function searchPostIds(
  *
  * Never deletes rows. The row *is* the index — evicting it would unpublish the
  * post rather than archive it.
+ *
+ * Two other things ride along, because both are retention and this is the only
+ * scheduled sweep there is:
+ *
+ *   - the edge of the window is *measured* and written to `storage_meta`, so
+ *     `coveredSince` is the number that actually happened rather than
+ *     `TEXT_WINDOW_DAYS`. Under federated-ingest pressure the row gate bites
+ *     first and the real window is much shorter than 180 days;
+ *   - deletion tombstones past their retention are dropped.
  */
 export async function evictColdBodies(
   store: Store,
@@ -690,7 +784,9 @@ export async function evictColdBodies(
   const cutoff = now - windowDays * 24 * 60 * 60 * 1000;
 
   const byAge = await store.db
-    .prepare('UPDATE posts SET text = NULL, original_text = NULL WHERE text IS NOT NULL AND created_at < ?')
+    .prepare(
+      'UPDATE posts SET text = NULL, original_text = NULL WHERE text IS NOT NULL AND created_at < ?'
+    )
     .bind(cutoff)
     .run();
 
@@ -707,6 +803,24 @@ export async function evictColdBodies(
     .bind(windowRows)
     .run();
 
+  // Measured after both gates ran, because which one bit is not knowable in
+  // advance. `posts_evictable` makes this a single seek, not a scan.
+  const oldest = await store.db
+    .prepare('SELECT MIN(created_at) AS since FROM posts WHERE text IS NOT NULL')
+    .first<{ since: number | null }>();
+
+  await store.db.batch([
+    store.db
+      .prepare(
+        `INSERT INTO storage_meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .bind(HOT_WINDOW_SINCE_KEY, oldest?.since ?? null, now),
+    store.db
+      .prepare('DELETE FROM post_deletions WHERE deleted_at < ?')
+      .bind(now - INVALIDATION_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+  ]);
+
   return (byAge.meta.changes ?? 0) + (byCount.meta.changes ?? 0);
 }
 
@@ -719,3 +833,520 @@ export const TEXT_WINDOW_DAYS = 180;
  * to never find out what happens at the ceiling.
  */
 export const TEXT_WINDOW_ROWS = 400_000;
+
+/** Where {@link evictColdBodies} records the window it actually applied. */
+const HOT_WINDOW_SINCE_KEY = 'hot_window_since';
+
+/**
+ * How long a hide, block or delete stays answerable.
+ *
+ * One day longer than the client's 7-day reservoir TTL, so a tombstone always
+ * outlives the copy it invalidates. A policy cursor older than this cannot be
+ * served honestly, and the answer is `resetReservoir`, not a partial list.
+ */
+export const INVALIDATION_RETENTION_DAYS = 8;
+
+/** Bump when the meaning or retained sources of policy invalidations change. */
+export const CANDIDATE_POLICY_VERSION = 'v1';
+
+/** Candidate filters may inspect at most this multiple of the requested page. */
+export const CANDIDATE_SCAN_MULTIPLIER = 8;
+
+/** Absolute ceiling on hot posts inspected for one lane in one sync. */
+export const CANDIDATE_SCAN_MAX = 320;
+
+/**
+ * The oldest post body D1 still holds — i.e. how far back candidates go.
+ *
+ * Falls back to measuring it when the eviction cron has not run since deploy,
+ * rather than returning null or a plausible-looking 180 days. Both branches are
+ * measurements; the stored one exists so the candidate query pays a primary-key
+ * seek instead of an index MIN.
+ */
+export async function hotWindowSince(store: Store): Promise<number | null> {
+  const row = await store.db
+    .prepare(`SELECT ${coveredSinceSql('?1')} AS since`)
+    .bind(HOT_WINDOW_SINCE_KEY)
+    .first<{ since: number | null }>();
+  return row?.since ?? null;
+}
+
+/**
+ * COALESCE short-circuits in SQLite, so the MIN only runs before the first
+ * eviction cron — after which the stored value is the one the sweep measured.
+ */
+function coveredSinceSql(keyParam: string): string {
+  return `COALESCE(
+     (SELECT value FROM storage_meta WHERE key = ${keyParam}),
+     (SELECT MIN(created_at) FROM posts WHERE text IS NOT NULL)
+   )`;
+}
+
+// ---------------------------------------------------------------------------
+// Candidate supply — the client-owned feed's half of storage.
+//
+// The server no longer ranks. It answers one question: which posts is this
+// viewer allowed to see, along which supply path, newest first. Ordering,
+// weighting and every personal signal happen on the device, and none of them
+// are expressible in what this function takes.
+//
+// Three properties this file is responsible for, all of them from §5.4:
+//
+//   1. Zero R2 reads, structurally. Every lane carries `text IS NOT NULL`, so a
+//      candidate cannot be a row whose body was evicted, so the body fetch that
+//      follows can never reach `readBody()`. It is the predicate that
+//      guarantees it, not the fact that page one is usually fresh — see
+//      `migrations/0006_candidate_supply.sql`.
+//   2. Bounded inspection. Non-index filters (source membership, block and
+//      night category) run only after an 8×, at-most-320-row hot-index scan.
+//      Sparse lanes return a short unexhausted page with a progressing cursor;
+//      they never walk an unbounded prefix trying to fill `need`.
+//   3. One statement. Candidates and invalidations come back together, because
+//      an invalidation that arrives in a second round trip arrives after the
+//      client has already ranked the post it invalidates.
+
+export interface LaneCandidate extends PostCandidate {
+  /** Every matching acquisition path. Empty only for Explore. */
+  sourceIds: string[];
+}
+
+export interface LaneWindow {
+  candidates: LaneCandidate[];
+  /** Feed back to continue this lane. Null when there is nothing behind it. */
+  nextCursor: string | null;
+  /**
+   * There is no more supply on this path — including because the lane paged
+   * into the hot-window edge. A cursor handed out past that edge would make the
+   * client spin on empty pages, so exhaustion is reported instead.
+   */
+  exhausted: boolean;
+  /**
+   * Oldest post this lane can ever return. Measured, shared by all three lanes
+   * because the window is a property of the archive rather than of a lane.
+   */
+  coveredSince: number | null;
+}
+
+export interface CandidateInvalidations {
+  /** Hidden or deleted since the policy cursor. */
+  postIds: string[];
+  /** Authors this viewer blocked since the policy cursor. */
+  authorIds: string[];
+  /**
+   * The cursor could not be served completely — too old, unreadable, or more
+   * events than one sync carries. The client drops everything it holds rather
+   * than trusting a list we know is partial.
+   */
+  resetReservoir: boolean;
+}
+
+export interface CandidateSupply {
+  lanes: Record<CandidateLane, LaneWindow>;
+  invalidations: CandidateInvalidations;
+  /** Hand back next sync to receive the invalidations after this moment. */
+  policyCursor: string;
+  coveredSince: number | null;
+}
+
+export interface CandidateRequest {
+  viewerId: string | null;
+  now: number;
+  /** The server's answer, not the phone's. Guests included. */
+  mode: FeedMode;
+  need: CandidateNeed;
+  cursors?: Partial<CandidateCursorInput>;
+  /** Default-deny, as everywhere: a caller that forgets it shows less. */
+  includeRaw?: boolean;
+  /** Operator preset channels, which guests get too. From env, so a parameter. */
+  presetSourceIds?: readonly string[];
+  /** Bandwidth only — the cursors are what actually stop repeats. */
+  exclude?: readonly string[];
+}
+
+interface SupplyRow {
+  lane: string;
+  id: string | null;
+  author_id: string | null;
+  category: string | null;
+  heat: number | null;
+  created_at: number | null;
+  source_id: string | null;
+}
+
+/**
+ * A source id encodes its own kind — `sourceId()` in @repo/core builds
+ * `tag:<host>:<tag>` and `actor:<host>:<user>`, and `parseSourceId` refuses
+ * anything else. Reading the prefix beats a denormalised `kind` column that
+ * every write path would have to remember to keep true.
+ */
+const ACTOR_PREFIX = `substr(ss.source_id, 1, 6) = 'actor:'`;
+const TAG_PREFIX = `substr(ss.source_id, 1, 4) = 'tag:'`;
+
+/** The five candidate columns an invalidation row has no answer for. */
+const PADDING =
+  'NULL AS author_id, NULL AS category, NULL AS heat, NULL AS created_at, NULL AS source_id';
+
+function clampNeed(value: number | undefined): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(CANDIDATE_NEED_PER_LANE_MAX, Math.floor(value as number)));
+}
+
+/** A cursor we cannot serve is not the same as no cursor: it means resync. */
+function policyPosition(
+  raw: string | null | undefined,
+  now: number
+): { since: number | null; reset: boolean } {
+  if (raw === null || raw === undefined) return { since: null, reset: false };
+  const match = /^([^:]+):(\d+)$/.exec(raw);
+  if (!match || match[1] !== CANDIDATE_POLICY_VERSION) {
+    return { since: null, reset: true };
+  }
+  const since = Number(match[2]);
+  if (!Number.isSafeInteger(since) || since < 0 || since > now) {
+    return { since: null, reset: true };
+  }
+  const retentionMs = INVALIDATION_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  if (now - since > retentionMs) return { since: null, reset: true };
+  return { since, reset: false };
+}
+
+function toLaneCandidate(row: SupplyRow): PostCandidate | null {
+  if (row.id === null || row.author_id === null || row.category === null) return null;
+  const candidate = toCandidate({
+    id: row.id,
+    author_id: row.author_id,
+    category: row.category,
+    heat: row.heat ?? Number.NaN,
+    created_at: row.created_at ?? Number.NaN,
+  });
+  return candidate;
+}
+
+/**
+ * Candidates for one sync, plus what to throw away, in one statement.
+ *
+ * Every filter that decides visibility — hidden, raw, block, night mode — is in
+ * the SQL rather than in the caller. A block that a patched client could skip is
+ * not a block, and a night-mode rule the device evaluates is a rule the device's
+ * clock gets to vote on.
+ */
+export async function listCandidateLanes(
+  store: Store,
+  request: CandidateRequest
+): Promise<CandidateSupply> {
+  const { viewerId, now, mode } = request;
+  const cursors: Partial<CandidateCursorInput> = request.cursors ?? {};
+  const presets = [...new Set(request.presetSourceIds ?? [])];
+
+  const params: unknown[] = [];
+  const bind = (value: unknown): string => {
+    params.push(value);
+    return `?${params.length}`;
+  };
+
+  // Bound on first use, because every `?N` has to have a value and a value has
+  // to have a `?N` — an unreferenced parameter is a bind-count mismatch, and
+  // the whole point of the conditions below is that some of them are absent.
+  const once = (make: () => string): (() => string) => {
+    let token: string | null = null;
+    return () => (token ??= make());
+  };
+
+  const viewer = once(() => bind(viewerId));
+
+  const allowed = allowedCategoriesAt(mode === 'night_snack');
+  // @repo/core decides which categories a mode allows; this only notices when
+  // the answer is "all of them", which is a condition worth not emitting.
+  const nightMode = allowed.length < POST_CATEGORIES.length;
+  const categories = once(() => allowed.map((category) => bind(category)).join(', '));
+
+  // A lane with no possible supply is exhausted rather than empty: a guest has
+  // no subscriptions and never will until they sign in, and handing back a
+  // cursor for it would be inviting the client to keep asking.
+  const possible: Record<CandidateLane, boolean> = {
+    following: viewerId !== null,
+    channels: viewerId !== null || presets.length > 0,
+    explore: true,
+  };
+
+  const sourceSetFor = (lane: Exclude<CandidateLane, 'explore'>): string => {
+    if (lane === 'following') {
+      return `SELECT ss.source_id FROM source_subscriptions ss
+              WHERE ss.user_id = ${viewer()} AND ${ACTOR_PREFIX}`;
+    }
+    return `SELECT ss.source_id FROM source_subscriptions ss
+            WHERE ss.user_id = ${viewer()} AND ${TAG_PREFIX}
+            ${presets.map((id) => `UNION ALL SELECT ${bind(id)}`).join('\n            ')}`;
+  };
+
+  const need: Record<CandidateLane, number> = {
+    following: clampNeed(request.need.following),
+    channels: clampNeed(request.need.channels),
+    explore: clampNeed(request.need.explore),
+  };
+
+  const scanned = CANDIDATE_LANES.filter((lane) => possible[lane] && need[lane] > 0);
+  const scanBudgets: Record<CandidateLane, number> = {
+    following: 0,
+    channels: 0,
+    explore: 0,
+  };
+
+  const ctes: string[] = [];
+  const branches: string[] = [];
+  // A guest blocks nobody, so there is no list to materialise and no correlated
+  // subquery to run per row.
+  if (viewerId !== null && scanned.length > 0) {
+    ctes.push(`blocked AS (SELECT blocked_id FROM blocks WHERE blocker_id = ${viewer()})`);
+  }
+
+  for (const lane of scanned) {
+    if (lane !== 'explore') {
+      ctes.push(`lane_${lane}_sources AS (${sourceSetFor(lane)})`);
+    }
+    // Every base condition here is written *out* of the SQL when it would not
+    // constrain anything, rather than being bound as `(? = 1 OR …)`. That is
+    // not tidiness: a disjunction leaves `raw` and `id` unconstrained in
+    // `posts_feed_hot (hidden_at, raw, id)`, which costs the range scan its
+    // ordering and makes SQLite sort — and a sort reads *every* matching row
+    // before the LIMIT can throw them away. `EXPLAIN QUERY PLAN` on the
+    // built statement should never say `USE TEMP B-TREE FOR ORDER BY`.
+    const baseConditions = [
+      // The hot window as a predicate. This is the whole R2=0 guarantee: a row
+      // without a body is not a candidate, so the body fetch that follows this
+      // query has nothing left to go to the archive for.
+      'p.text IS NOT NULL',
+      'p.hidden_at IS NULL',
+    ];
+    if (!request.includeRaw) baseConditions.push('p.raw = 0');
+    if (lane !== 'explore') {
+      // This is constant for the statement, not a membership filter. It lets a
+      // signed-in account with no actor/tag sources prove the lane empty without
+      // inspecting any posts; per-post membership still happens after LIMIT.
+      baseConditions.push(`EXISTS (SELECT 1 FROM lane_${lane}_sources)`);
+    }
+    // id is an inverted timestamp, so `id >` is "older than", and the index can
+    // start the scan there instead of counting past the previous pages.
+    const at = cursors[lane];
+    if (at) baseConditions.push(`p.id > ${bind(at)}`);
+
+    // Source membership, viewer blocks and night category are not satisfiable
+    // by the hot-feed index. Applying any of them before LIMIT lets SQLite walk
+    // an unbounded prefix in search of `need` matches. Instead we materialise a
+    // bounded newest-first hot range, then filter only that range.
+    const postFiltered = lane !== 'explore' || viewerId !== null || nightMode;
+    const scanBudget = postFiltered
+      ? Math.min(CANDIDATE_SCAN_MAX, need[lane] * CANDIDATE_SCAN_MULTIPLIER)
+      : need[lane];
+    scanBudgets[lane] = scanBudget;
+    const hotIndex = request.includeRaw ? 'posts_feed_hot_all' : 'posts_feed_hot';
+    ctes.push(
+      `lane_${lane}_scan AS MATERIALIZED (
+         SELECT p.id, p.author_id, p.category, p.heat, p.created_at
+         FROM posts p INDEXED BY ${hotIndex}
+         WHERE ${baseConditions.join('\n           AND ')}
+         ORDER BY p.id
+         LIMIT ${bind(scanBudget)}
+       )`
+    );
+
+    const eligibleConditions: string[] = [];
+    // 宵夜模式 remains server-enforced, but only after the bounded index scan.
+    if (nightMode) eligibleConditions.push(`p.category IN (${categories()})`);
+    if (viewerId !== null) {
+      // Applied in the query, not in the app: a block that a patched client
+      // could skip is not a block.
+      eligibleConditions.push('p.author_id NOT IN (SELECT blocked_id FROM blocked)');
+    }
+    if (lane !== 'explore') {
+      eligibleConditions.push(
+        `EXISTS (
+           SELECT 1 FROM post_sources ps
+           JOIN lane_${lane}_sources ls ON ls.source_id = ps.source_id
+           WHERE ps.post_id = p.id
+         )`
+      );
+    }
+
+    ctes.push(
+      `lane_${lane}_ids AS (
+         SELECT p.id, p.author_id, p.category, p.heat, p.created_at
+         FROM lane_${lane}_scan p
+         ${eligibleConditions.length > 0 ? `WHERE ${eligibleConditions.join('\n           AND ')}` : ''}
+         ORDER BY p.id
+         LIMIT ${bind(need[lane])}
+       )`
+    );
+    branches.push(
+      `SELECT 'meta:${lane}' AS lane, MAX(id) AS id, NULL AS author_id,
+              NULL AS category, NULL AS heat, COUNT(*) AS created_at,
+              NULL AS source_id
+       FROM lane_${lane}_scan`
+    );
+    if (lane === 'explore') {
+      branches.push(
+        `SELECT '${lane}' AS lane, id, author_id, category, heat, created_at,
+                NULL AS source_id
+         FROM lane_${lane}_ids`
+      );
+    } else {
+      // First choose at most `need` unique posts, then expand the matching
+      // provenance. Expanding before LIMIT lets two tags on one post consume
+      // two candidate slots and hides the next post.
+      branches.push(
+        `SELECT '${lane}' AS lane, li.id, li.author_id, li.category, li.heat,
+                li.created_at, ps.source_id
+         FROM lane_${lane}_ids li
+         JOIN post_sources ps ON ps.post_id = li.id
+         JOIN lane_${lane}_sources ls ON ls.source_id = ps.source_id`
+      );
+    }
+  }
+
+  const policy = policyPosition(cursors.policy, now);
+  // Nothing to reconcile against, so nothing is queried: a first sync has an
+  // empty reservoir and an expired one is being thrown away wholesale.
+  const since = policy.since;
+
+  if (since !== null) {
+    const at = bind(since);
+    // One past the cap, which is how overflow is detected rather than assumed.
+    const cap = bind(CANDIDATE_INVALIDATIONS_MAX + 1);
+    branches.push(
+      `SELECT 'hidden' AS lane, id AS id, ${PADDING}
+       FROM (SELECT id FROM posts WHERE hidden_at >= ${at} ORDER BY hidden_at LIMIT ${cap})`,
+      `SELECT 'deleted' AS lane, post_id AS id, ${PADDING}
+       FROM (SELECT post_id FROM post_deletions WHERE deleted_at >= ${at}
+             ORDER BY deleted_at LIMIT ${cap})`,
+      `SELECT 'blocked' AS lane, blocked_id AS id, ${PADDING}
+       FROM (SELECT blocked_id FROM blocks
+             WHERE blocker_id = ${viewer()} AND created_at >= ${at}
+             ORDER BY created_at LIMIT ${cap})`
+    );
+  }
+
+  // Always last, always present: `coveredSince` is the one value a response
+  // cannot omit, because a lane that reports `exhausted` without saying where
+  // the archive stops is telling the client the archive is empty.
+  //
+  // It rides in the `created_at` column, which is the only union slot already
+  // typed as a timestamp. Every branch names its columns because a compound
+  // SELECT takes them from whichever term comes first.
+  branches.push(
+    `SELECT 'covered' AS lane, NULL AS id, NULL AS author_id, NULL AS category,
+            NULL AS heat, ${coveredSinceSql(bind(HOT_WINDOW_SINCE_KEY))} AS created_at,
+            NULL AS source_id`
+  );
+
+  const sql =
+    '/* candidate-supply-query */\n' +
+    (ctes.length > 0 ? `WITH ${ctes.join(',\n')}\n` : '') +
+    branches.join('\nUNION ALL\n');
+  const { results } = await store.db
+    .prepare(sql)
+    .bind(...params)
+    .all<SupplyRow>();
+
+  const rows = new Map<string, SupplyRow[]>();
+  for (const row of results) {
+    const bucket = rows.get(row.lane);
+    if (bucket) bucket.push(row);
+    else rows.set(row.lane, [row]);
+  }
+
+  const coveredSince = rows.get('covered')?.[0]?.created_at ?? null;
+  const excluded = new Set(request.exclude ?? []);
+
+  const lanes = {} as Record<CandidateLane, LaneWindow>;
+  for (const lane of CANDIDATE_LANES) {
+    if (!possible[lane]) {
+      lanes[lane] = {
+        candidates: [],
+        nextCursor: null,
+        exhausted: true,
+        coveredSince,
+      };
+      continue;
+    }
+    if (need[lane] === 0) {
+      // Not asked for, so nothing was learned: the cursor comes back untouched
+      // and exhaustion stays unclaimed.
+      lanes[lane] = {
+        candidates: [],
+        nextCursor: cursors[lane] ?? null,
+        exhausted: false,
+        coveredSince,
+      };
+      continue;
+    }
+
+    const grouped = new Map<string, { candidate: PostCandidate; sourceIds: Set<string> }>();
+    for (const row of rows.get(lane) ?? []) {
+      const candidate = toLaneCandidate(row);
+      if (!candidate) continue;
+      let entry = grouped.get(candidate.id);
+      if (!entry) {
+        entry = { candidate, sourceIds: new Set() };
+        grouped.set(candidate.id, entry);
+      }
+      if (row.source_id) entry.sourceIds.add(row.source_id);
+    }
+    const selected = [...grouped.values()]
+      .map(({ candidate, sourceIds }) => ({
+        ...candidate,
+        sourceIds: [...sourceIds].sort(),
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const meta = rows.get(`meta:${lane}`)?.[0];
+    const inspected = meta?.created_at ?? 0;
+    const scanBoundary = meta?.id ?? null;
+    // A short eligible page is exhausted only when the bounded hot scan itself
+    // came back short. At the ceiling there may be a sparse match immediately
+    // behind it, so return the inspected boundary and let the next call advance.
+    // A full page remains conservatively unexhausted even if it happened to end
+    // exactly at the archive edge.
+    const exhausted = selected.length < need[lane] && inspected < scanBudgets[lane];
+    const nextCursor = exhausted
+      ? null
+      : selected.length >= need[lane]
+        ? (selected.at(-1)?.id ?? scanBoundary)
+        : scanBoundary;
+
+    lanes[lane] = {
+      // `exclude` is filtered after the LIMIT on purpose. In the WHERE clause it
+      // would make the scan read *past* the excluded rows to fill `need`,
+      // turning a bandwidth saving into rows read — and rows read is the budget
+      // being defended. The cursor is what prevents repeats; this only keeps
+      // duplicates out of the body fetch.
+      candidates: selected.filter((candidate) => !excluded.has(candidate.id)),
+      nextCursor,
+      exhausted,
+      coveredSince,
+    };
+  }
+
+  const hidden = rows.get('hidden') ?? [];
+  const deleted = rows.get('deleted') ?? [];
+  const blocked = rows.get('blocked') ?? [];
+  const overflow = hidden.length + deleted.length + blocked.length > CANDIDATE_INVALIDATIONS_MAX;
+  const resetReservoir = policy.reset || overflow;
+
+  return {
+    lanes,
+    invalidations: resetReservoir
+      ? // Not truncated and dressed up as complete: the client is told to drop
+        // the whole reservoir, which is the only honest answer to a list we
+        // know is short.
+        { postIds: [], authorIds: [], resetReservoir: true }
+      : {
+          postIds: [...hidden, ...deleted].flatMap((row) => (row.id ? [row.id] : [])),
+          authorIds: blocked.flatMap((row) => (row.id ? [row.id] : [])),
+          resetReservoir: false,
+        },
+    // Read before the query, so an event written while it ran is re-sent next
+    // sync rather than skipped. Duplicate invalidations are free; missed ones
+    // leave a deleted post on somebody's screen.
+    policyCursor: `${CANDIDATE_POLICY_VERSION}:${now}`,
+    coveredSince,
+  };
+}

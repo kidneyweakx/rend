@@ -1,0 +1,189 @@
+{
+  "artifact": {
+    "byteSize": 24058536,
+    "file": "model.int8.ort",
+    "format": "ort",
+    "graph": {
+      "initializerBytesByType": {
+        "FLOAT": 184332,
+        "INT8": 12601344,
+        "UINT8": 11080707
+      },
+      "nodeTypes": [
+        "Add",
+        "Cast",
+        "Clip",
+        "Concat",
+        "Constant",
+        "ConstantOfShape",
+        "DequantizeLinear",
+        "Div",
+        "DynamicQuantizeLinear",
+        "Equal",
+        "Erf",
+        "Expand",
+        "Gather",
+        "LayerNormalization",
+        "MatMul",
+        "MatMulInteger",
+        "Mul",
+        "ReduceL2",
+        "Reshape",
+        "Shape",
+        "Slice",
+        "Softmax",
+        "Sqrt",
+        "Sub",
+        "Transpose",
+        "Unsqueeze",
+        "Where"
+      ],
+      "quantizedInitializerBytes": 23682051
+    },
+    "sha256": "624579516ed6817e98352d0f5493ce6550cbb15246f71e0fecfb56a9fcebce47"
+  },
+  "buildStatus": "ready",
+  "export": {
+    "quantization": {
+      "activationType": "QUInt8",
+      "format": "QOperator",
+      "matMulConstBOnly": true,
+      "operators": [
+        "Gather",
+        "MatMul"
+      ],
+      "perChannel": true,
+      "reduceRange": false,
+      "weightSymmetric": true,
+      "weightType": "QInt8"
+    },
+    "record": "export-record.json",
+    "reducedRuntime": {
+      "byteSize": 1059,
+      "configFile": "required_operators_and_types.config",
+      "enableTypeReduction": true,
+      "optimizationStyle": "Fixed",
+      "sha256": "662ca8fefb8c5b5e2653fb3197c7fd3bdfb656d7d27bf65a3cf16d95f1c23580",
+      "targetPlatform": "arm"
+    },
+    "requirements": "tools/embedding/requirements.lock",
+    "requirementsSha256": "c08818a3547f13a1ea5cbcf079b87b00f9282872c4ddb5dd1ca69578fca40b74",
+    "script": "tools/embedding/export_quantize.py",
+    "scriptSha256": "fa417815903b0b5387cf02fea121dcc7c81de1a0aed7c3943080023a23b615d9"
+  },
+  "gate": {
+    "goldenPairwise": {
+      "agreedPairs": 238,
+      "agreement": 0.9153846153846154,
+      "confidenceLevel": 0.95,
+      "failedPairIds": [
+        "hant-034",
+        "tag-094",
+        "short-100",
+        "tag-194",
+        "hard-201",
+        "hard-202",
+        "hard-203",
+        "hard-209",
+        "hard-212",
+        "hard-213",
+        "hard-220",
+        "hard-221",
+        "hard-225",
+        "hard-227",
+        "hard-230",
+        "hard-231",
+        "hard-235",
+        "hard-237",
+        "hard-238",
+        "hard-239",
+        "hard-242",
+        "hard-260"
+      ],
+      "hardNegativeAgreedPairs": 42,
+      "hardNegativeAgreement": 0.7,
+      "hardNegativePairCount": 60,
+      "minimumHardNegativePairCount": 60,
+      "minimumMargin": -0.15505212545394897,
+      "minimumPairCount": 200,
+      "minimumWilsonLowerRequired": 0.75,
+      "pairCount": 260,
+      "passes": true,
+      "wilsonLower": 0.8752147519833466
+    },
+    "installBudgetBytes": 36700160,
+    "measuredInstallBytes": 24168401,
+    "passesInstallBudget": true
+  },
+  "license": {
+    "attribution": "BAAI FlagEmbedding — Shitao Xiao, Zheng Liu, Peitian Zhang, and Niklas Muennighoff",
+    "name": "MIT",
+    "notice": "tools/embedding/NOTICE.md",
+    "source": "https://huggingface.co/BAAI/bge-small-zh-v1.5"
+  },
+  "model": {
+    "embeddingDimension": 512,
+    "id": "BAAI/bge-small-zh-v1.5",
+    "pooling": "normalized_cls",
+    "sourceRevision": "7999e1d3359715c523056ef9478215996d62a620",
+    "version": "bge-small-zh-v1.5-7999e1d-int8-v1"
+  },
+  "schemaVersion": 1,
+  "tokenizer": {
+    "configByteSize": 325,
+    "configFile": "tokenizer_config.json",
+    "configSha256": "1ef3a88570fff1589e25f2f127e5213185e2da5169a4eb7896eeb2bc7a9765b0",
+    "modelVersion": "bge-small-zh-v1.5-7999e1d-int8-v1",
+    "normalization": {
+      "cleanText": true,
+      "doLowerCase": false,
+      "stripAccents": false,
+      "tokenizeChineseChars": true,
+      "unicodeNormalization": "none"
+    },
+    "queryInstruction": "为这个句子生成表示以用于检索相关文章：",
+    "truncation": {
+      "addSpecialTokens": true,
+      "contentTokenLimit": 510,
+      "direction": "right",
+      "maxInputTokens": 512,
+      "unit": "wordpiece_tokens"
+    },
+    "version": "bge-small-zh-v1.5-7999e1d-tokenizer-v1",
+    "vocabularyByteSize": 109540,
+    "vocabularyFile": "vocab.txt",
+    "vocabularySha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"
+  },
+  "toolchain": {
+    "certifi": "2026.7.22",
+    "charset-normalizer": "3.4.9",
+    "coloredlogs": "15.0.1",
+    "filelock": "3.32.2",
+    "flatbuffers": "25.12.19",
+    "fsspec": "2026.7.0",
+    "huggingface-hub": "0.26.3",
+    "humanfriendly": "10.0",
+    "idna": "3.18",
+    "jinja2": "3.1.6",
+    "markupsafe": "3.0.3",
+    "mpmath": "1.3.0",
+    "networkx": "3.6.1",
+    "numpy": "1.26.4",
+    "onnx": "1.17.0",
+    "onnxruntime": "1.20.1",
+    "packaging": "26.3",
+    "protobuf": "7.35.1",
+    "python": "3.11.14",
+    "pyyaml": "6.0.3",
+    "regex": "2026.7.19",
+    "requests": "2.34.2",
+    "safetensors": "0.4.5",
+    "sympy": "1.13.1",
+    "tokenizers": "0.20.3",
+    "torch": "2.5.1",
+    "tqdm": "4.70.0",
+    "transformers": "4.46.3",
+    "typing-extensions": "4.16.0",
+    "urllib3": "2.7.0"
+  }
+}

@@ -1,18 +1,25 @@
-import { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
-import { Stack, useFocusEffect } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useCallback, useState } from "react";
+import { ScrollView, StyleSheet } from "react-native";
+import { Stack, useFocusEffect } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   SettingsRow,
   SettingsSection,
-} from '../../components/settings/SettingsList';
-import { formatByteSize } from '../../components/settings/formatByteSize';
-import { ThemedText } from '../../components/themed';
-import { Spacing, bottomPad } from '../../constants/DesignSystem';
-import { useTheme } from '../../context/ThemeContext';
-import { clearFeedCache } from '../../libs/feed/feed-cache';
-import { useI18n, useT } from '../../libs/i18n';
-import { cache, clearCache } from '../../libs/storage';
+} from "../../components/settings/SettingsList";
+import { formatByteSize } from "../../components/settings/formatByteSize";
+import { ThemedText } from "../../components/themed";
+import { Spacing, bottomPad } from "../../constants/DesignSystem";
+import { useTheme } from "../../context/ThemeContext";
+import {
+  clearProfileCache,
+  clearProfileViewports,
+  localProfileKey,
+  openAlgorithmDatabase,
+} from "../../libs/algorithm";
+import { clearFeedCache } from "../../libs/feed/feed-cache";
+import { invalidateFeed } from "../../libs/feed/use-feed";
+import { useI18n, useT } from "../../libs/i18n";
+import { cache, clearCache, prefs, viewport } from "../../libs/storage";
 
 export default function StorageScreen() {
   const t = useT();
@@ -21,38 +28,59 @@ export default function StorageScreen() {
   const { theme } = useTheme();
   const [cacheBytes, setCacheBytes] = useState(() => cache.byteSize);
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [cacheClearFailed, setCacheClearFailed] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       setCacheBytes(cache.byteSize);
       setCacheCleared(false);
-    }, [])
+      setCacheClearFailed(false);
+    }, []),
   );
 
-  const handleClearCache = () => {
+  const handleClearCache = async () => {
+    if (cacheCleared || clearing) return;
     clearFeedCache();
     clearCache();
-    setCacheBytes(cache.byteSize);
-    setCacheCleared(true);
+    setClearing(true);
+    try {
+      const profileKey = localProfileKey(prefs);
+      clearProfileViewports(viewport, profileKey);
+      const db = await openAlgorithmDatabase();
+      await clearProfileCache(db, profileKey);
+      invalidateFeed();
+      setCacheBytes(cache.byteSize);
+      setCacheCleared(true);
+      setCacheClearFailed(false);
+    } catch {
+      // The synchronous stores have already been cleared, but SQLite may be
+      // temporarily unavailable. Keep the action retryable and do not show a
+      // success state for a partial clear.
+      setCacheClearFailed(true);
+    } finally {
+      setClearing(false);
+    }
   };
 
   return (
     <>
-      <Stack.Screen options={{ title: t('settings.storage') }} />
+      <Stack.Screen options={{ title: t("settings.storage") }} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={[
           styles.content,
           { paddingBottom: bottomPad(insets) + Spacing.xl },
         ]}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+      >
         <ThemedText variant="bodyMedium" tone="secondary">
-          {t('settings.storage.subtitle')}
+          {t("settings.storage.subtitle")}
         </ThemedText>
-        <SettingsSection title={t('settings.storage')}>
+        <SettingsSection title={t("settings.storage")}>
           <SettingsRow
             icon="server-outline"
-            label={t('settings.storage.cacheSize')}
+            label={t("settings.storage.cacheSize")}
             value={formatByteSize(cacheBytes, language)}
           />
           <SettingsRow
@@ -60,11 +88,15 @@ export default function StorageScreen() {
             iconColor={theme.status.warning}
             label={
               cacheCleared
-                ? t('settings.cacheCleared')
-                : t('settings.clearCache')
+                ? t("settings.cacheCleared")
+                : t("settings.clearCache")
             }
-            description={t('settings.clearCache.help')}
-            disabled={cacheCleared}
+            description={
+              cacheClearFailed
+                ? t("settings.clearCache.failed")
+                : t("settings.clearCache.help")
+            }
+            disabled={cacheCleared || clearing}
             haptic="warning"
             onPress={handleClearCache}
             trailing="none"

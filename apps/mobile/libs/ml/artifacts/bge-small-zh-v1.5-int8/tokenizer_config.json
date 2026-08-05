@@ -1,0 +1,15 @@
+{
+  "cleanText": true,
+  "clsToken": "[CLS]",
+  "doBasicTokenize": true,
+  "doLowerCase": false,
+  "maskToken": "[MASK]",
+  "maxInputCharsPerWord": 100,
+  "modelMaxLength": 512,
+  "neverSplit": [],
+  "padToken": "[PAD]",
+  "sepToken": "[SEP]",
+  "stripAccents": false,
+  "tokenizeChineseChars": true,
+  "unkToken": "[UNK]"
+}

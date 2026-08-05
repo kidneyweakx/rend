@@ -48,22 +48,38 @@ function resultOf<T>(results: T[], changes = 0): D1Result<T> {
   return {
     results,
     success: true,
-    meta: { changes, duration: 0, last_row_id: 0, rows_read: results.length, rows_written: changes },
+    meta: {
+      changes,
+      duration: 0,
+      last_row_id: 0,
+      rows_read: results.length,
+      rows_written: changes,
+    },
   } as unknown as D1Result<T>;
 }
 
-function statementFor(db: Database, query: string, bound: unknown[]): D1PreparedStatement {
+/** Counts rows returned to the Worker. See {@link CountingD1.rowsReturned}. */
+type RowMeter = (rows: number) => void;
+
+function statementFor(
+  db: Database,
+  query: string,
+  bound: unknown[],
+  meter: RowMeter
+): D1PreparedStatement {
   const statement = {
-    bind: (...values: unknown[]) => statementFor(db, query, values),
+    bind: (...values: unknown[]) => statementFor(db, query, values, meter),
 
     async first<T>(column?: string) {
       const row = db.query(query).get(...(bound as never[])) as Record<string, unknown> | null;
+      meter(row ? 1 : 0);
       if (!row) return null;
       return (column ? row[column] : row) as T;
     },
 
     async all<T>() {
       const rows = db.query(query).all(...(bound as never[])) as T[];
+      meter(rows.length);
       return resultOf(rows);
     },
 
@@ -73,11 +89,13 @@ function statementFor(db: Database, query: string, bound: unknown[]): D1Prepared
       // count off the connection, which is what D1's `meta.changes` reports.
       const rows = db.query(query).all(...(bound as never[])) as T[];
       const changes = (db.query('SELECT changes() AS n').get() as { n: number }).n;
+      meter(rows.length);
       return resultOf(rows, changes);
     },
 
     async raw<T>() {
       const rows = db.query(query).values(...(bound as never[]));
+      meter(rows.length);
       return rows as T[];
     },
   };
@@ -85,14 +103,38 @@ function statementFor(db: Database, query: string, bound: unknown[]): D1Prepared
   return statement as unknown as D1PreparedStatement;
 }
 
-export function createFakeD1(): D1Database {
+export interface CountingD1 extends D1Database {
+  /**
+   * Rows this fake handed back to the Worker.
+   *
+   * This is deliberately not called "rows read": Cloudflare bills rows the
+   * planner visits, while `bun:sqlite` exposes only result rows here. A query
+   * can return one row after visiting ten thousand. Candidate scan budgets are
+   * therefore tested through cursor progress, hard-window fixtures, and
+   * EXPLAIN plan structure; this meter only catches output over-fetch.
+   */
+  rowsReturned(): number;
+  /** Zero the meter, so one call can be measured on its own. */
+  resetReturnedRowCount(): void;
+}
+
+export function createFakeD1(): CountingD1 {
   const db = new Database(':memory:');
   db.run('PRAGMA foreign_keys = ON');
   applyMigrations(db);
   let batchQueue: Promise<void> = Promise.resolve();
+  let rows = 0;
+  const meter: RowMeter = (count) => {
+    rows += count;
+  };
 
   const database = {
-    prepare: (query: string) => statementFor(db, query, []),
+    rowsReturned: () => rows,
+    resetReturnedRowCount: () => {
+      rows = 0;
+    },
+
+    prepare: (query: string) => statementFor(db, query, [], meter),
 
     async batch<T>(statements: D1PreparedStatement[]) {
       // D1 serializes batches against a database. The fake shares one SQLite
@@ -114,7 +156,7 @@ export function createFakeD1(): D1Database {
       });
       batchQueue = result.then(
         () => undefined,
-        () => undefined,
+        () => undefined
       );
       return result;
     },
@@ -133,7 +175,7 @@ export function createFakeD1(): D1Database {
     },
   };
 
-  return database as unknown as D1Database;
+  return database as unknown as CountingD1;
 }
 
 /**
@@ -143,6 +185,9 @@ export function createFakeD1(): D1Database {
  * so tests that assert on `bucket.size()` — how many objects a delete actually
  * removed — still can.
  */
-export function createFakeStore(): Store & { bucket: ReturnType<typeof createFakeBucket> } {
+export function createFakeStore(): Store & {
+  db: CountingD1;
+  bucket: ReturnType<typeof createFakeBucket>;
+} {
   return { db: createFakeD1(), bucket: createFakeBucket() };
 }

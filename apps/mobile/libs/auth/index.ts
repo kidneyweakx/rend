@@ -15,12 +15,20 @@ import {
   SessionTokenSchema,
   type AccountDeletion,
   type Session,
-} from '@repo/core';
-import * as AppleAuthentication from 'expo-apple-authentication';
-import { Platform } from 'react-native';
-import * as passkeys from 'react-native-passkeys';
-import { apiRequest, ApiError } from '../api/client';
-import { clearSession, readSessionSync, requireToken, saveSession } from '../api/session';
+} from "@repo/core";
+import * as AppleAuthentication from "expo-apple-authentication";
+import { Platform } from "react-native";
+import * as passkeys from "react-native-passkeys";
+import { apiRequest, ApiError } from "../api/client";
+import {
+  clearSession,
+  readSessionSync,
+  requireToken,
+  saveSession,
+} from "../api/session";
+import { accountProfileKey, openAlgorithmDatabase } from "../algorithm";
+import { clearLocalAccountState } from "./local-account-state";
+import { prefs, viewport } from "../storage";
 
 /**
  * Delete the account and everything attached to it. Irreversible.
@@ -33,20 +41,35 @@ export async function deleteAccount(): Promise<AccountDeletion> {
   let last: AccountDeletion | null = null;
 
   for (let attempt = 0; attempt < MAX_DELETE_PASSES; attempt += 1) {
-    last = await apiRequest('/v1/account', {
-      method: 'DELETE',
+    last = await apiRequest("/v1/account", {
+      method: "DELETE",
       token: requireToken(),
       schema: AccountDeletionSchema,
     });
     if (last.complete) {
-      clearSession();
+      const session = readSessionSync();
+      try {
+        if (session) {
+          const db = await openAlgorithmDatabase();
+          await clearLocalAccountState(accountProfileKey(session.userId), {
+            db,
+            prefs,
+            viewport,
+          });
+        }
+      } finally {
+        // The server has confirmed the account is gone. Clear the token even
+        // if local SQLite cleanup fails, so this device cannot keep rendering
+        // the deleted account or retrying with a dead credential.
+        clearSession();
+      }
       return last;
     }
   }
 
   // Out of passes with work still outstanding. The account still exists, so the
   // session stays — signing out here would strand data with no way back to it.
-  throw new AuthError('unknown');
+  throw new AuthError("unknown");
 }
 
 /** Enough for any plausible account; the bound exists so a bug cannot spin here. */
@@ -66,12 +89,12 @@ const MAX_DELETE_PASSES = 8;
  */
 export async function signOutOtherDevices(): Promise<void> {
   const current = readSessionSync();
-  if (!current) throw new AuthError('rejected');
+  if (!current) throw new AuthError("rejected");
 
   let token: string;
   try {
-    ({ token } = await apiRequest('/v1/session/revoke', {
-      method: 'POST',
+    ({ token } = await apiRequest("/v1/session/revoke", {
+      method: "POST",
       token: requireToken(),
       schema: SessionTokenSchema,
     }));
@@ -86,18 +109,18 @@ export async function signOutOtherDevices(): Promise<void> {
 }
 
 export type AuthFailure =
-  | 'cancelled'
-  | 'unsupported'
-  | 'not_configured'
-  | 'rejected'
-  | 'already_linked'
-  | 'offline'
-  | 'unknown';
+  | "cancelled"
+  | "unsupported"
+  | "not_configured"
+  | "rejected"
+  | "already_linked"
+  | "offline"
+  | "unknown";
 
 export class AuthError extends Error {
   constructor(readonly reason: AuthFailure) {
     super(reason);
-    this.name = 'AuthError';
+    this.name = "AuthError";
   }
 }
 
@@ -107,27 +130,40 @@ export function isPasskeySupported(): boolean {
 }
 
 export async function isAppleSupported(): Promise<boolean> {
-  return Platform.OS === 'ios' && (await AppleAuthentication.isAvailableAsync());
+  return (
+    Platform.OS === "ios" && (await AppleAuthentication.isAvailableAsync())
+  );
 }
 
-function authFailureFrom(error: unknown): AuthFailure {
+/**
+ * An API failure as an auth failure.
+ *
+ * Exported because screens that call `/v1/auth/*` directly need it too: every
+ * `AuthFailure` has an `auth.error.*` string, while a raw `ApiErrorCode` like
+ * `not_found` does not, and would render as a missing key.
+ */
+export function authFailureFrom(error: unknown): AuthFailure {
   if (error instanceof ApiError) {
-    if (error.code === 'not_found') return 'not_configured';
-    if (error.code === 'unauthorized') return 'rejected';
-    if (error.code === 'offline') return 'offline';
-    return 'unknown';
+    if (error.code === "not_found") return "not_configured";
+    if (error.code === "unauthorized") return "rejected";
+    if (error.code === "offline") return "offline";
+    return "unknown";
   }
-  return 'unknown';
+  return "unknown";
 }
 
 /** Sent with register calls so the credential list can say which device it is. */
 function deviceLabel(): string {
-  return Platform.OS === 'ios' ? 'iPhone' : Platform.OS === 'android' ? 'Android' : 'Device';
+  return Platform.OS === "ios"
+    ? "iPhone"
+    : Platform.OS === "android"
+      ? "Android"
+      : "Device";
 }
 
 async function fetchOptions(path: string): Promise<Record<string, unknown>> {
   const response = await apiRequest(path, {
-    method: 'POST',
+    method: "POST",
     // Present when adding a credential to an account already signed in; absent
     // when this is a brand-new account.
     token: readSessionSync()?.token ?? null,
@@ -144,11 +180,11 @@ async function fetchOptions(path: string): Promise<Record<string, unknown>> {
  * have to hold two nearly identical flows.
  */
 export async function registerPasskey(): Promise<Session> {
-  if (!isPasskeySupported()) throw new AuthError('unsupported');
+  if (!isPasskeySupported()) throw new AuthError("unsupported");
 
   let options: Record<string, unknown>;
   try {
-    options = await fetchOptions('/v1/auth/passkey/register/options');
+    options = await fetchOptions("/v1/auth/passkey/register/options");
   } catch (error) {
     throw new AuthError(authFailureFrom(error));
   }
@@ -156,20 +192,20 @@ export async function registerPasskey(): Promise<Session> {
   let credential;
   try {
     credential = await passkeys.create(
-      options as unknown as Parameters<typeof passkeys.create>[0]
+      options as unknown as Parameters<typeof passkeys.create>[0],
     );
   } catch {
     // The native sheet throws on cancel as well as on failure, and does not
     // reliably distinguish them. Cancel is overwhelmingly the common case, and
     // treating a cancel as an error would put a red banner on the screen every
     // time someone changes their mind.
-    throw new AuthError('cancelled');
+    throw new AuthError("cancelled");
   }
-  if (!credential) throw new AuthError('cancelled');
+  if (!credential) throw new AuthError("cancelled");
 
   try {
-    const session = await apiRequest('/v1/auth/passkey/register/verify', {
-      method: 'POST',
+    const session = await apiRequest("/v1/auth/passkey/register/verify", {
+      method: "POST",
       body: { credential, label: deviceLabel() },
       token: readSessionSync()?.token ?? null,
       schema: SessionSchema,
@@ -188,26 +224,28 @@ export async function registerPasskey(): Promise<Session> {
  * sheet already knows which accounts this device holds.
  */
 export async function signInWithPasskey(): Promise<Session> {
-  if (!isPasskeySupported()) throw new AuthError('unsupported');
+  if (!isPasskeySupported()) throw new AuthError("unsupported");
 
   let options: Record<string, unknown>;
   try {
-    options = await fetchOptions('/v1/auth/passkey/login/options');
+    options = await fetchOptions("/v1/auth/passkey/login/options");
   } catch (error) {
     throw new AuthError(authFailureFrom(error));
   }
 
   let credential;
   try {
-    credential = await passkeys.get(options as unknown as Parameters<typeof passkeys.get>[0]);
+    credential = await passkeys.get(
+      options as unknown as Parameters<typeof passkeys.get>[0],
+    );
   } catch {
-    throw new AuthError('cancelled');
+    throw new AuthError("cancelled");
   }
-  if (!credential) throw new AuthError('cancelled');
+  if (!credential) throw new AuthError("cancelled");
 
   try {
-    const session = await apiRequest('/v1/auth/passkey/login/verify', {
-      method: 'POST',
+    const session = await apiRequest("/v1/auth/passkey/login/verify", {
+      method: "POST",
       body: { credential },
       schema: SessionSchema,
     });
@@ -226,21 +264,25 @@ export async function signInWithPasskey(): Promise<Session> {
  * keep them.
  */
 export async function signInWithApple(): Promise<Session> {
-  if (!(await isAppleSupported())) throw new AuthError('unsupported');
+  if (!(await isAppleSupported())) throw new AuthError("unsupported");
 
   let identityToken: string | null;
   try {
-    const credential = await AppleAuthentication.signInAsync({ requestedScopes: [] });
+    const credential = await AppleAuthentication.signInAsync({
+      requestedScopes: [],
+    });
     identityToken = credential.identityToken;
   } catch (error) {
     const code = (error as { code?: string }).code;
-    throw new AuthError(code === 'ERR_REQUEST_CANCELED' ? 'cancelled' : 'unknown');
+    throw new AuthError(
+      code === "ERR_REQUEST_CANCELED" ? "cancelled" : "unknown",
+    );
   }
-  if (!identityToken) throw new AuthError('unknown');
+  if (!identityToken) throw new AuthError("unknown");
 
   try {
-    const session = await apiRequest('/v1/auth/apple', {
-      method: 'POST',
+    const session = await apiRequest("/v1/auth/apple", {
+      method: "POST",
       body: { identityToken },
       token: readSessionSync()?.token ?? null,
       schema: SessionSchema,
@@ -249,7 +291,7 @@ export async function signInWithApple(): Promise<Session> {
     return session;
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
-      throw new AuthError('already_linked');
+      throw new AuthError("already_linked");
     }
     throw new AuthError(authFailureFrom(error));
   }
@@ -292,12 +334,12 @@ export function isDevSignInAvailable(): boolean {
  * the same posts instead of leaving throwaways behind. Different slots give you
  * two accounts at once — useful for testing reactions between users.
  */
-export async function devSignIn(slot = 'default'): Promise<Session> {
-  if (!isDevSignInAvailable()) throw new AuthError('unsupported');
+export async function devSignIn(slot = "default"): Promise<Session> {
+  if (!isDevSignInAvailable()) throw new AuthError("unsupported");
 
   try {
-    const session = await apiRequest('/v1/auth/dev', {
-      method: 'POST',
+    const session = await apiRequest("/v1/auth/dev", {
+      method: "POST",
       body: { secret: process.env.EXPO_PUBLIC_DEV_AUTH_SECRET, as: slot },
       schema: SessionSchema,
     });

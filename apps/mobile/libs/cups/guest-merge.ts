@@ -1,0 +1,337 @@
+// The only supported namespace move: guest -> account.
+//
+// Planning is intentionally separate from execution. The caller can show the
+// concrete cup names in a confirmation surface, and merely asking for that
+// preview never writes or deletes anything.
+
+import {
+  AvoidRuleSchema,
+  CupsStateSchema,
+  InfoSubscriptionSchema,
+  type AvoidRule,
+  type CupsState,
+  type InfoSubscription,
+} from "@repo/core";
+import * as v from "valibot";
+import {
+  ACCOUNT_PROFILE_PREFIX,
+  isGuestProfileKey,
+} from "../algorithm/profile";
+import {
+  avoidRulesKey,
+  clearAvoidRulesSync,
+  clearCupsSync,
+  clearInfoSubscriptionsSync,
+  createDefaultCupsState,
+  cupsStateKey,
+  DEFAULT_CUP_NAME,
+  infoSubscriptionsKey,
+  writeAvoidRulesSync,
+  writeCupsSync,
+  writeInfoSubscriptionsSync,
+} from "./store";
+import type { DefaultCupOptions, SyncKeyValueStore } from "./store";
+
+const AvoidRulesSchema = v.array(AvoidRuleSchema);
+const InfoSubscriptionsSchema = v.array(InfoSubscriptionSchema);
+
+type MergeSourceField = "cups" | "avoidRules" | "infoSubscriptions";
+
+interface MergeProfileKeys {
+  cups: string;
+  avoidRules: string;
+  infoSubscriptions: string;
+}
+
+interface SourceSnapshot {
+  cups: string | null;
+  avoidRules: string | null;
+  infoSubscriptions: string | null;
+}
+
+interface ReadyGuestMergePlan {
+  kind: "ready";
+  sourceProfileKey: string;
+  targetProfileKey: string;
+  cups: CupsState;
+  avoids: AvoidRule[];
+  infoSubscriptions: InfoSubscription[];
+  cupNames: string[];
+  /** Internal confirmation guard; the UI only needs the fields above. */
+  sourceSnapshot: SourceSnapshot;
+}
+
+export type GuestMergePlan =
+  | ReadyGuestMergePlan
+  | {
+      kind: "source_missing";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+    }
+  | {
+      kind: "target_not_empty";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+      occupiedKeys: string[];
+    }
+  | {
+      kind: "invalid_direction";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+      reason: "source_not_guest" | "target_not_account" | "same_profile";
+    }
+  | {
+      kind: "source_invalid";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+      field: MergeSourceField;
+    };
+
+export type GuestMergeResult =
+  | {
+      kind: "merged";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+      moved: {
+        cupCount: number;
+        avoidRuleCount: number;
+        infoSubscriptionCount: number;
+      };
+    }
+  | {
+      kind: "refused";
+      sourceProfileKey: string;
+      targetProfileKey: string;
+      reason:
+        | "plan_not_ready"
+        | "source_changed"
+        | "source_missing"
+        | "target_not_empty";
+    };
+
+export function planGuestMerge(
+  store: SyncKeyValueStore,
+  sourceProfileKey: string,
+  targetProfileKey: string,
+  options: DefaultCupOptions = {},
+): GuestMergePlan {
+  if (sourceProfileKey === targetProfileKey) {
+    return {
+      kind: "invalid_direction",
+      sourceProfileKey,
+      targetProfileKey,
+      reason: "same_profile",
+    };
+  }
+  if (!isGuestProfileKey(sourceProfileKey)) {
+    return {
+      kind: "invalid_direction",
+      sourceProfileKey,
+      targetProfileKey,
+      reason: "source_not_guest",
+    };
+  }
+  if (!targetProfileKey.startsWith(ACCOUNT_PROFILE_PREFIX)) {
+    return {
+      kind: "invalid_direction",
+      sourceProfileKey,
+      targetProfileKey,
+      reason: "target_not_account",
+    };
+  }
+
+  const keys = profileKeys(sourceProfileKey);
+  const sourceSnapshot = readSnapshot(store, keys);
+  if (!Object.values(sourceSnapshot).some((value) => value !== null)) {
+    return { kind: "source_missing", sourceProfileKey, targetProfileKey };
+  }
+
+  const targetKeys = profileKeys(targetProfileKey);
+  const occupiedKeys = Object.values(targetKeys).filter(
+    (key) => readRaw(store, key) !== null,
+  );
+  if (occupiedKeys.length > 0) {
+    return {
+      kind: "target_not_empty",
+      sourceProfileKey,
+      targetProfileKey,
+      occupiedKeys,
+    };
+  }
+
+  const cups =
+    sourceSnapshot.cups !== null
+      ? parseJson(CupsStateSchema, sourceSnapshot.cups)
+      : createDefaultCupsState({
+          id: options.newCupId?.() ?? randomMergeCupId(),
+          name: options.defaultCupName ?? DEFAULT_CUP_NAME,
+          now: options.now?.() ?? Date.now(),
+        });
+  if (cups === null) {
+    return {
+      kind: "source_invalid",
+      sourceProfileKey,
+      targetProfileKey,
+      field: "cups",
+    };
+  }
+
+  const avoids =
+    sourceSnapshot.avoidRules !== null
+      ? parseJson(AvoidRulesSchema, sourceSnapshot.avoidRules)
+      : [];
+  if (avoids === null) {
+    return {
+      kind: "source_invalid",
+      sourceProfileKey,
+      targetProfileKey,
+      field: "avoidRules",
+    };
+  }
+
+  const infoSubscriptions =
+    sourceSnapshot.infoSubscriptions !== null
+      ? parseJson(InfoSubscriptionsSchema, sourceSnapshot.infoSubscriptions)
+      : [];
+  if (infoSubscriptions === null) {
+    return {
+      kind: "source_invalid",
+      sourceProfileKey,
+      targetProfileKey,
+      field: "infoSubscriptions",
+    };
+  }
+
+  return {
+    kind: "ready",
+    sourceProfileKey,
+    targetProfileKey,
+    cups,
+    avoids,
+    infoSubscriptions,
+    cupNames: [...cups.cups]
+      .sort((a, b) => a.order - b.order)
+      .map((cup) => cup.name),
+    sourceSnapshot,
+  };
+}
+
+/** Execute only a previously displayed, ready plan. */
+export function executeGuestMerge(
+  store: SyncKeyValueStore,
+  plan: GuestMergePlan,
+): GuestMergeResult {
+  if (plan.kind !== "ready") {
+    return {
+      kind: "refused",
+      sourceProfileKey: plan.sourceProfileKey,
+      targetProfileKey: plan.targetProfileKey,
+      reason: "plan_not_ready",
+    };
+  }
+
+  const sourceKeys = profileKeys(plan.sourceProfileKey);
+  const targetKeys = profileKeys(plan.targetProfileKey);
+  const currentSnapshot = readSnapshot(store, sourceKeys);
+  if (!sameSnapshot(currentSnapshot, plan.sourceSnapshot)) {
+    return {
+      kind: "refused",
+      sourceProfileKey: plan.sourceProfileKey,
+      targetProfileKey: plan.targetProfileKey,
+      reason: Object.values(currentSnapshot).every((value) => value === null)
+        ? "source_missing"
+        : "source_changed",
+    };
+  }
+
+  if (Object.values(targetKeys).some((key) => readRaw(store, key) !== null)) {
+    return {
+      kind: "refused",
+      sourceProfileKey: plan.sourceProfileKey,
+      targetProfileKey: plan.targetProfileKey,
+      reason: "target_not_empty",
+    };
+  }
+
+  // Only these three records move. In particular, no viewport key or SQLite
+  // profile state is enumerated, copied, or deleted here.
+  writeCupsSync(store, plan.targetProfileKey, plan.cups);
+  if (plan.sourceSnapshot.avoidRules !== null) {
+    writeAvoidRulesSync(store, plan.targetProfileKey, plan.avoids);
+  }
+  if (plan.sourceSnapshot.infoSubscriptions !== null) {
+    writeInfoSubscriptionsSync(
+      store,
+      plan.targetProfileKey,
+      plan.infoSubscriptions,
+    );
+  }
+
+  clearCupsSync(store, plan.sourceProfileKey);
+  clearAvoidRulesSync(store, plan.sourceProfileKey);
+  clearInfoSubscriptionsSync(store, plan.sourceProfileKey);
+
+  return {
+    kind: "merged",
+    sourceProfileKey: plan.sourceProfileKey,
+    targetProfileKey: plan.targetProfileKey,
+    moved: {
+      cupCount: plan.cups.cups.length,
+      avoidRuleCount: plan.avoids.length,
+      infoSubscriptionCount: plan.infoSubscriptions.length,
+    },
+  };
+}
+
+export const previewGuestMerge = planGuestMerge;
+
+function profileKeys(profileKey: string): MergeProfileKeys {
+  return {
+    cups: cupsStateKey(profileKey),
+    avoidRules: avoidRulesKey(profileKey),
+    infoSubscriptions: infoSubscriptionsKey(profileKey),
+  };
+}
+
+function readSnapshot(
+  store: SyncKeyValueStore,
+  keys: MergeProfileKeys,
+): SourceSnapshot {
+  return {
+    cups: readRaw(store, keys.cups),
+    avoidRules: readRaw(store, keys.avoidRules),
+    infoSubscriptions: readRaw(store, keys.infoSubscriptions),
+  };
+}
+
+function readRaw(store: SyncKeyValueStore, key: string): string | null {
+  return store.getString(key) ?? null;
+}
+
+function parseJson<TSchema extends v.GenericSchema>(
+  schema: TSchema,
+  raw: string,
+): v.InferOutput<TSchema> | null {
+  try {
+    const parsed = v.safeParse(schema, JSON.parse(raw));
+    return parsed.success ? parsed.output : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameSnapshot(a: SourceSnapshot, b: SourceSnapshot): boolean {
+  return (
+    a.cups === b.cups &&
+    a.avoidRules === b.avoidRules &&
+    a.infoSubscriptions === b.infoSubscriptions
+  );
+}
+
+function randomMergeCupId(): string {
+  const source = (globalThis as { crypto?: { randomUUID?: () => string } })
+    .crypto;
+  const uuid = source?.randomUUID?.();
+  if (uuid) return `cup_${uuid.replace(/-/g, "")}`;
+  return `cup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+}

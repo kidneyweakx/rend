@@ -1,8 +1,9 @@
-// MMKV, split into two instances on purpose:
+// MMKV, split into three instances on purpose:
 //
 //   xrend.prefs  the session token and the user's choices — clearing the cache
 //               must never log anyone out
 //   xrend.cache  the feed snapshot and the compose draft — safe to wipe
+//   xrend.viewport  「你剛剛在看哪裡」 — one cup's current screenful (§13.1)
 //
 // MMKV is synchronous, which is the whole reason rule 10 is achievable here:
 // a screen can seed `useState` from the last snapshot inside the initialiser and
@@ -16,6 +17,22 @@ import * as v from 'valibot';
 
 export const prefs: MMKV = createMMKV({ id: 'xrend.prefs' });
 export const cache: MMKV = createMMKV({ id: 'xrend.cache' });
+
+/**
+ * 「你剛剛在看哪裡」 — up to 20 posts per (profile, cup), and nothing else.
+ *
+ * Its own instance because it is neither of the other two. It is not a
+ * preference, and it is not a cache of something SQLite also holds: §13.1's
+ * rule is that the two storage layers must not overlap semantically, and the
+ * reservoir deliberately keeps **no** competing "last ranked result". So the
+ * viewport has nothing to reconcile against on a warm start — it is simply what
+ * the first frame draws, and the next sync patches withdrawn ids out of it in
+ * place. A post disappearing from under you is an honest event, not a cache bug.
+ *
+ * Kept out of `cache` because 清掉快取 must not lose your place mid-scroll, and
+ * out of `prefs` because it is not something the user declared.
+ */
+export const viewport: MMKV = createMMKV({ id: 'xrend.viewport' });
 
 export function readString(store: MMKV, key: string): string | null {
   return store.getString(key) ?? null;

@@ -53,6 +53,10 @@ function RootNavigator() {
         }}>
         <Stack.Protected guard={access.tabs}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="benchmark/embedding"
+            options={{ title: t('benchmark.embedding.title') }}
+          />
         </Stack.Protected>
 
         {/* Composing needs an account, so the route does not exist without one.

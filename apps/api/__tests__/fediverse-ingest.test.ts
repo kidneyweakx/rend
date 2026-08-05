@@ -1,6 +1,10 @@
-import { POST_MAX_LENGTH } from '@repo/core';
-import { describe, expect, test } from 'bun:test';
+import { POST_MAX_LENGTH, sourceId } from '@repo/core';
+import { afterEach, describe, expect, test } from 'bun:test';
+import type { Env } from '../src/env';
+import { runSourceNow } from '../src/fediverse/bootstrap';
 import { ingestNote, remoteAuthorId, type RemoteNote } from '../src/fediverse/ingest';
+import { listSourcePosts } from '../src/storage/sources';
+import { createFakeStore } from './fake-d1';
 
 const BASE: RemoteNote = {
   objectId: 'https://mastodon.social/users/someone/statuses/1',
@@ -12,7 +16,16 @@ const BASE: RemoteNote = {
   createdAt: Date.parse('2026-08-02T06:00:00Z'),
 };
 
-const note = (overrides: Partial<RemoteNote> = {}): RemoteNote => ({ ...BASE, ...overrides });
+const note = (overrides: Partial<RemoteNote> = {}): RemoteNote => ({
+  ...BASE,
+  ...overrides,
+});
+
+const realFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
 
 describe('ingestNote', () => {
   test('imports a calm post untouched and marks it as not softened', () => {
@@ -91,5 +104,43 @@ describe('ingestNote', () => {
     const result = ingestNote(note({ createdAt: Number.NaN }), 'soft_daily');
     if (!result.ok) throw new Error('expected the note to be imported');
     expect(Number.isFinite(result.post.createdAt)).toBe(true);
+  });
+});
+
+describe('source acquisition provenance', () => {
+  test('a duplicate remote object records the later source before ingest skips it', async () => {
+    const store = createFakeStore();
+    const first = { kind: 'tag', host: 'klog.tw', tag: '貓' } as const;
+    const later = { kind: 'tag', host: 'klog.tw', tag: '日常' } as const;
+    const status = {
+      uri: BASE.objectId,
+      url: BASE.url,
+      content: BASE.text,
+      created_at: new Date(BASE.createdAt).toISOString(),
+      visibility: 'public',
+      account: { acct: 'someone' },
+      tags: [],
+    };
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify([status]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch;
+    const env: Env = {
+      XREND_BUCKET: store.bucket,
+      XREND_DB: store.db,
+      SESSION_SECRET: 'test-secret',
+    };
+
+    const imported = await runSourceNow(env, first, 'cat_calories');
+    const duplicate = await runSourceNow(env, later, 'soft_daily');
+
+    expect(imported.imported).toBe(1);
+    expect(duplicate.imported).toBe(0);
+    expect(duplicate.skipped.already_ingested).toBe(1);
+    const firstPosts = await listSourcePosts(store, sourceId(first), 10);
+    const laterPosts = await listSourcePosts(store, sourceId(later), 10);
+    expect(firstPosts.postIds).toHaveLength(1);
+    expect(laterPosts.postIds).toEqual(firstPosts.postIds);
   });
 });

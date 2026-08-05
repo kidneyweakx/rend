@@ -7,6 +7,7 @@ import {
   putAppleLink,
   putChallenge,
   putPasskey,
+  renameCredential,
   takeChallenge,
   updatePasskeyCounter,
   type StoredPasskey,
@@ -106,6 +107,73 @@ describe('passkeys', () => {
     await deletePasskey(store.bucket, 'u_1', 'cred-one');
     expect(await getPasskey(store.bucket, 'cred-one')).toBeNull();
     expect(await listCredentials(store.bucket, 'u_1')).toEqual([]);
+  });
+});
+
+describe('renameCredential', () => {
+  const entryFor = async (userId: string, id: string) => {
+    const entries = await listCredentials(store.bucket, userId);
+    const found = entries.find((entry) => entry.id === id);
+    if (!found) throw new Error(`no credential ${id}`);
+    return found;
+  };
+
+  test('the new name is what the list reports', async () => {
+    await putPasskey(store.bucket, passkey());
+
+    await renameCredential(store.bucket, 'u_1', await entryFor('u_1', 'cred-one'), '工作機');
+
+    expect((await listCredentials(store.bucket, 'u_1'))[0]?.label).toBe('工作機');
+  });
+
+  // The passkey object carries its own copy. Leaving it stale would let a later
+  // read put the old name back.
+  test('the credential object is renamed too, and nothing else about it moves', async () => {
+    await putPasskey(store.bucket, passkey({ counter: 4 }));
+
+    await renameCredential(store.bucket, 'u_1', await entryFor('u_1', 'cred-one'), '工作機');
+
+    const stored = await getPasskey(store.bucket, 'cred-one');
+    expect(stored?.label).toBe('工作機');
+    expect(stored?.counter).toBe(4);
+    expect(stored?.publicKey).toBe('cHVibGlj');
+  });
+
+  test('clearing the name leaves the credential in place, unnamed', async () => {
+    await putPasskey(store.bucket, passkey());
+
+    await renameCredential(store.bucket, 'u_1', await entryFor('u_1', 'cred-one'), null);
+
+    expect(await listCredentials(store.bucket, 'u_1')).toHaveLength(1);
+    expect((await listCredentials(store.bucket, 'u_1'))[0]?.label).toBeNull();
+  });
+
+  // Apple's index entry lives at a fixed slot, and its id is `apple:<sub>` —
+  // writing the id as the key would leave the original entry untouched and add
+  // a second credential to the account.
+  test('renaming the Apple link updates the entry it already had', async () => {
+    await putAppleLink(store.bucket, 'apple-sub', 'u_1', NOW);
+
+    await renameCredential(
+      store.bucket,
+      'u_1',
+      await entryFor('u_1', 'apple:apple-sub'),
+      'Apple 帳號'
+    );
+
+    const entries = await listCredentials(store.bucket, 'u_1');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ id: 'apple:apple-sub', label: 'Apple 帳號', createdAt: NOW });
+  });
+
+  test('renaming one leaves the others alone', async () => {
+    await putPasskey(store.bucket, passkey({ credentialId: 'a', label: '手機' }));
+    await putPasskey(store.bucket, passkey({ credentialId: 'b', label: '平板', createdAt: NOW + 1 }));
+
+    await renameCredential(store.bucket, 'u_1', await entryFor('u_1', 'a'), '舊手機');
+
+    const labels = (await listCredentials(store.bucket, 'u_1')).map((entry) => entry.label);
+    expect(labels).toEqual(['舊手機', '平板']);
   });
 });
 

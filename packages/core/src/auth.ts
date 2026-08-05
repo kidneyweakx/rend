@@ -31,13 +31,22 @@ export const AuthMethodSchema = v.picklist(AUTH_METHODS);
 export const AUTH_CHALLENGE_TTL_MS = 3 * 60 * 1000;
 
 /**
+ * How long a credential's name may be.
+ *
+ * Long enough for 「阿嬤家那支舊手機」, short enough to stay on one line. The
+ * Settings list is the only place it is ever shown — it is not sent to the
+ * authenticator, and it does not federate.
+ */
+export const CREDENTIAL_LABEL_MAX = 60;
+
+/**
  * The credential rows Settings lists so someone can see — and revoke — the
  * devices that can get into their account.
  */
 export const AuthCredentialSchema = v.object({
   id: v.string(),
   method: AuthMethodSchema,
-  /** Best-effort device label from the authenticator, or `null` if it gave none. */
+  /** What the owner named it, the label the device offered, or `null` for neither. */
   label: v.nullable(v.string()),
   createdAt: v.pipe(v.number(), v.integer()),
   /** True for the credential used in the current session. Cannot be revoked. */
@@ -46,6 +55,22 @@ export const AuthCredentialSchema = v.object({
 
 export const AuthCredentialListSchema = v.object({
   credentials: v.array(AuthCredentialSchema),
+});
+
+/**
+ * `PATCH /v1/auth/credentials/:id` — rename one credential.
+ *
+ * Renaming exists because revoking is irreversible and the default names do not
+ * distinguish anything: three rows saying "iPhone" cannot tell you which one is
+ * the phone you lost. Nothing about the credential itself changes — this is a
+ * note the owner writes to their future self.
+ *
+ * Blank means *no* name. The server folds it back to `null` so the row falls
+ * back to naming the method, rather than printing an empty line where a name
+ * should be.
+ */
+export const AuthCredentialRenameInputSchema = v.object({
+  label: v.nullable(v.pipe(v.string(), v.maxLength(CREDENTIAL_LABEL_MAX))),
 });
 
 // WebAuthn option and response objects are large, deeply nested, and defined by
@@ -62,7 +87,7 @@ export const PasskeyOptionsResponseSchema = v.object({
 export const PasskeyRegisterInputSchema = v.object({
   credential: PassthroughJson,
   /** Shown in the credential list, e.g. "iPhone". Never sent anywhere else. */
-  label: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(60))), null),
+  label: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(CREDENTIAL_LABEL_MAX))), null),
 });
 
 export const PasskeyLoginInputSchema = v.object({
@@ -97,6 +122,7 @@ export const AccountDeletionSchema = v.object({
 export type AccountDeletion = v.InferOutput<typeof AccountDeletionSchema>;
 export type AuthCredential = v.InferOutput<typeof AuthCredentialSchema>;
 export type AuthCredentialList = v.InferOutput<typeof AuthCredentialListSchema>;
+export type AuthCredentialRenameInput = v.InferOutput<typeof AuthCredentialRenameInputSchema>;
 export type PasskeyOptionsResponse = v.InferOutput<typeof PasskeyOptionsResponseSchema>;
 export type PasskeyRegisterInput = v.InferOutput<typeof PasskeyRegisterInputSchema>;
 export type PasskeyLoginInput = v.InferOutput<typeof PasskeyLoginInputSchema>;

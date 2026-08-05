@@ -11,9 +11,11 @@
 import { storeFor } from '../storage/store';
 import {
   AppleLoginInputSchema,
+  AuthCredentialRenameInputSchema,
   PasskeyLoginInputSchema,
   PasskeyRegisterInputSchema,
   handleFor,
+  type AuthCredential,
   type AuthCredentialList,
   type AuthMethod,
   type Session,
@@ -39,8 +41,10 @@ import {
   listCredentials,
   putAppleLink,
   putPasskey,
+  renameCredential,
   takeChallenge,
   updatePasskeyCounter,
+  type CredentialIndexEntry,
 } from '../storage/credentials';
 import { createUser, getUser } from '../storage/users';
 import { validate } from './validate';
@@ -273,21 +277,57 @@ async function devUserId(slot: string): Promise<string> {
   return `u_dev${hex}`;
 }
 
+function credentialRow(entry: CredentialIndexEntry): AuthCredential {
+  return {
+    id: entry.id,
+    method: entry.method,
+    label: entry.label,
+    createdAt: entry.createdAt,
+    // The session token is not tied to a specific credential, so we cannot
+    // honestly claim which one is in use right now.
+    current: false,
+  };
+}
+
 authRoutes.get('/credentials', requireSession, async (c) => {
   const entries = await listCredentials(c.env.XREND_BUCKET, c.var.userId);
-  const body: AuthCredentialList = {
-    credentials: entries.map((entry) => ({
-      id: entry.id,
-      method: entry.method,
-      label: entry.label,
-      createdAt: entry.createdAt,
-      // The session token is not tied to a specific credential, so we cannot
-      // honestly claim which one is in use right now.
-      current: false,
-    })),
-  };
+  const body: AuthCredentialList = { credentials: entries.map(credentialRow) };
   return c.json(body);
 });
+
+/**
+ * `PATCH /v1/auth/credentials/:id` — rename one credential.
+ *
+ * Returns the whole list rather than 204, so the screen that just renamed a row
+ * cannot end up showing a name the server did not store — the trimming below is
+ * the server's decision, not the client's.
+ */
+authRoutes.patch(
+  '/credentials/:id',
+  requireSession,
+  validate('json', AuthCredentialRenameInputSchema),
+  async (c) => {
+    const bucket = c.env.XREND_BUCKET;
+    const userId = c.var.userId;
+    const id = decodeURIComponent(c.req.param('id'));
+
+    // Listing first is the ownership check: an id belonging to someone else is
+    // simply not in here, and answers 404 like any other id we do not hold.
+    const entries = await listCredentials(bucket, userId);
+    const target = entries.find((entry) => entry.id === id);
+    if (!target) throw notFound('沒有這組憑證。');
+
+    // Whitespace-only is not a name. Folding it to `null` keeps "unnamed" a
+    // single state instead of two that render differently.
+    const trimmed = c.req.valid('json').label?.trim() ?? '';
+    const updated = await renameCredential(bucket, userId, target, trimmed || null);
+
+    const body: AuthCredentialList = {
+      credentials: entries.map((entry) => credentialRow(entry === target ? updated : entry)),
+    };
+    return c.json(body);
+  }
+);
 
 authRoutes.delete('/credentials/:id', requireSession, async (c) => {
   const bucket = c.env.XREND_BUCKET;

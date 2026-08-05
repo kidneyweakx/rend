@@ -17,6 +17,11 @@ const workspaceRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(projectRoot);
 
+// Phase 0 embedding bytes are static bundle assets. They are never resolved
+// from a runtime URL; the verified copy in the document directory comes from
+// these Metro modules only.
+config.resolver.assetExts = [...new Set([...config.resolver.assetExts, 'onnx', 'ort', 'txt'])];
+
 config.watchFolders = [workspaceRoot];
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),

@@ -28,6 +28,18 @@ export const PREF_KEYS = {
    */
   violentMode: 'violent.enabled',
   onboarded: 'onboarding.done.v1',
+  /**
+   * The guest's `localProfileKey` seed (§6.1).
+   *
+   * A random id that only ever exists on this device, generated on first use.
+   * It lives in `prefs` rather than `cache` because clearing the cache would
+   * otherwise hand the same person a new namespace and lose the cups they made
+   * before signing up — and 「先看看」 is a real entrance, not a preview.
+   *
+   * Not an identity and never sent anywhere: it exists so guest rows can be
+   * kept apart from an account's, and so §6.1.1 has a namespace to move *from*.
+   */
+  installId: 'profile.installId.v1',
 } as const;
 
 /** Instance `xrend.cache` — regenerable. Settings → 清掉快取 wipes exactly this. */
@@ -37,3 +49,29 @@ export const CACHE_KEYS = {
   draftCategory: 'compose.draft.category.v1',
   draftTopics: 'compose.draft.topics.v1',
 } as const;
+
+/**
+ * Instance `xrend.viewport` — one key per (profile, cup), holding that cup's
+ * current screenful (§13.1).
+ *
+ * Computed rather than enumerated, because the key set is open: it grows with
+ * the profiles this device has seen and the cups in each. The prefix is what
+ * makes 「重置我的演算法」 and account deletion able to drop exactly one
+ * profile's viewports without touching another profile's.
+ */
+export const VIEWPORT_KEY_PREFIX = 'viewport.v1.';
+
+/**
+ * `viewport.v1.<profileKey>|<cupId>`.
+ *
+ * `|` separates because neither part can contain one: a profile key is
+ * `account:u_<uuid>` or `guest:<hex>`, and cup ids are minted on this device.
+ */
+export function viewportKey(profileKey: string, cupId: string): string {
+  return `${viewportProfilePrefix(profileKey)}${cupId}`;
+}
+
+/** Every viewport key for one profile starts with this. */
+export function viewportProfilePrefix(profileKey: string): string {
+  return `${VIEWPORT_KEY_PREFIX}${profileKey}|`;
+}

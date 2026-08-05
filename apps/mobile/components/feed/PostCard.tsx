@@ -1,17 +1,17 @@
-import { CATEGORY_EMOJI, visualDamping, type Post } from '@repo/core';
-import { memo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { Radius, Spacing } from '../../constants/DesignSystem';
-import { useTheme } from '../../context/ThemeContext';
-import { relativeTime } from '../../libs/format';
-import { useSession } from '../../libs/auth/use-session';
-import { useT } from '../../libs/i18n';
-import { hapticsBridge } from '../../modules/haptics/hapticsBridge';
-import { ThemedSurface, ThemedText } from '../themed';
-import { PostMenu } from './PostMenu';
-import { ReactionBar } from './ReactionBar';
-import { RemoteAttribution } from './RemoteAttribution';
-import { TopicChips } from './TopicChips';
+import { CATEGORY_EMOJI, visualDamping, type Post } from "@repo/core";
+import { memo, useState } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import { Radius, Spacing } from "../../constants/DesignSystem";
+import { useTheme } from "../../context/ThemeContext";
+import { relativeTime } from "../../libs/format";
+import { useSession } from "../../libs/auth/use-session";
+import { useT } from "../../libs/i18n";
+import { hapticsBridge } from "../../modules/haptics/hapticsBridge";
+import { ThemedSurface, ThemedText } from "../themed";
+import { PostMenu } from "./PostMenu";
+import { ReactionBar } from "./ReactionBar";
+import { RemoteAttribution } from "./RemoteAttribution";
+import { TopicChips } from "./TopicChips";
 
 interface PostCardProps {
   post: Post;
@@ -24,6 +24,7 @@ interface PostCardProps {
    * a screen showing a single already-removed post would want.
    */
   onRemoved?: (postId: string) => void;
+  onAuthorBlocked?: (authorId: string) => void;
 }
 
 /**
@@ -34,7 +35,13 @@ interface PostCardProps {
  * numbers come from @repo/core, which is also what the API scored the post with
  * — the card is not making up its own idea of how heated the text is.
  */
-function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: PostCardProps) {
+function PostCardComponent({
+  post,
+  alwaysShowOriginal,
+  onChanged,
+  onRemoved,
+  onAuthorBlocked,
+}: PostCardProps) {
   const t = useT();
   const { theme } = useTheme();
   const viewerId = useSession()?.userId ?? null;
@@ -50,7 +57,9 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
           conditional chips sit beside it because both are statements about the
           text directly underneath. */}
       <View style={styles.badges}>
-        <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+        <View
+          style={[styles.chip, { backgroundColor: theme.background.tertiary }]}
+        >
           <ThemedText variant="captionSmall" tone="secondary">
             {CATEGORY_EMOJI[post.category]} {t(`category.${post.category}`)}
           </ThemedText>
@@ -60,9 +69,14 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
             return a hidden post. Drawn here rather than on that screen so a
             post can never be rendered as live anywhere while it is not. */}
         {post.hidden ? (
-          <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+          <View
+            style={[
+              styles.chip,
+              { backgroundColor: theme.background.tertiary },
+            ]}
+          >
             <ThemedText variant="captionSmall" tone="error">
-              {t('post.hidden')}
+              {t("post.hidden")}
             </ThemedText>
           </View>
         ) : null}
@@ -72,18 +86,24 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
             "some of this is uncooled", and this says which. A raw post drawn
             like a cooled one would be the lie rule 8 is about. */}
         {post.raw ? (
-          <View style={[styles.chip, { backgroundColor: theme.background.tertiary }]}>
+          <View
+            style={[
+              styles.chip,
+              { backgroundColor: theme.background.tertiary },
+            ]}
+          >
             <ThemedText variant="captionSmall" tone="error">
-              {t('violent.badge')}
+              {t("violent.badge")}
             </ThemedText>
           </View>
         ) : null}
 
-        {post.softenedBy !== 'none' ? (
+        {post.softenedBy !== "none" ? (
           <View style={[styles.chip, { backgroundColor: theme.accentSoft }]}>
             {/* Says which softener ran. Never claims AI for a regex. */}
             <ThemedText variant="captionSmall" tone="secondary">
-              {t('post.softened')} · {t(`compose.cooled.engine.${post.softenedBy}`)}
+              {t("post.softened")} ·{" "}
+              {t(`compose.cooled.engine.${post.softenedBy}`)}
             </ThemedText>
           </View>
         ) : null}
@@ -96,12 +116,14 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
           setRevealed((current) => !current);
         }}
         delayLongPress={280}
-        accessibilityRole={hasOriginal ? 'button' : 'text'}
-        accessibilityLabel={hasOriginal ? t('post.showOriginal') : undefined}>
+        accessibilityRole={hasOriginal ? "button" : "text"}
+        accessibilityLabel={hasOriginal ? t("post.showOriginal") : undefined}
+      >
         <ThemedText
           variant="bodyLarge"
           scale={damping.fontScale}
-          style={{ opacity: damping.opacity }}>
+          style={{ opacity: damping.opacity }}
+        >
           {post.text}
         </ThemedText>
       </Pressable>
@@ -109,7 +131,7 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
       {showOriginal && post.originalText ? (
         <View style={[styles.original, { borderLeftColor: theme.glassBorder }]}>
           <ThemedText variant="captionSmall" tone="tertiary">
-            {t('post.original')}
+            {t("post.original")}
           </ThemedText>
           <ThemedText variant="bodySmall" tone="tertiary">
             {post.originalText}
@@ -123,14 +145,24 @@ function PostCardComponent({ post, alwaysShowOriginal, onChanged, onRemoved }: P
 
       {/* Author under the content, then the actions — savori's order. */}
       <View style={[styles.author, { borderTopColor: theme.glassBorder }]}>
-        <ThemedText variant="titleSmall" tone="secondary" style={styles.handle} numberOfLines={1}>
+        <ThemedText
+          variant="titleSmall"
+          tone="secondary"
+          style={styles.handle}
+          numberOfLines={1}
+        >
           {post.author.handle}
         </ThemedText>
         <ThemedText variant="captionSmall" tone="tertiary">
           {relativeTime(t, post.createdAt)}
         </ThemedText>
         {onRemoved ? (
-          <PostMenu post={post} isMine={post.author.id === viewerId} onRemoved={onRemoved} />
+          <PostMenu
+            post={post}
+            isMine={post.author.id === viewerId}
+            onRemoved={onRemoved}
+            onAuthorBlocked={onAuthorBlocked}
+          />
         ) : null}
       </View>
 
@@ -145,8 +177,8 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   author: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: Spacing.xs,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: Spacing.sm,
@@ -160,8 +192,8 @@ const styles = StyleSheet.create({
     gap: Spacing.xxs,
   },
   badges: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexDirection: "row",
+    flexWrap: "wrap",
     gap: Spacing.xxs,
   },
   chip: {

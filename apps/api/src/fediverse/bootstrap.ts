@@ -22,7 +22,7 @@ import { storeFor } from '../storage/store';
 import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
 import { formatSource, sourceId } from '@repo/core';
 import type { Env } from '../env';
-import { putPost } from '../storage/posts';
+import { associatePostSource, putPost } from '../storage/posts';
 import { findIngested, markIngested } from '../storage/fediverse';
 import { countSources, dueSources, recordSourceRun } from '../storage/sources';
 import { anyViolentMode } from '../storage/users';
@@ -85,7 +85,12 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
   if (!read.ok) {
     summary.failures.push(`${label}: ${read.problem}`);
     if (job.registryId) {
-      await recordSourceRun(store, job.registryId, { imported: 0, problem: read.problem }, Date.now());
+      await recordSourceRun(
+        store,
+        job.registryId,
+        { imported: 0, problem: read.problem },
+        Date.now()
+      );
     }
     return;
   }
@@ -98,8 +103,14 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
   }
 
   let imported = 0;
+  const canonicalSourceId = sourceId(job.ref);
   for (const note of read.notes) {
-    if (await findIngested(bucket, note.objectId, note.url)) {
+    const ingestedPostId = await findIngested(bucket, note.objectId, note.url);
+    if (ingestedPostId) {
+      // Dedupe means one body, not one acquisition path. Record the source that
+      // found this existing object before skipping it. This does not close the
+      // pre-existing race where concurrent jobs both miss the R2 marker.
+      await associatePostSource(store, ingestedPostId, canonicalSourceId);
       count('already_ingested');
       continue;
     }
@@ -113,7 +124,7 @@ async function runJob(env: Env, job: Job, summary: IngestSummary): Promise<void>
     // Derived from the ref, not from `registryId`: an operator source is not in
     // the registry but its posts still have to be listable by source, or the
     // 訂閱 tab has nothing to show before anyone has subscribed to anything.
-    const post = { ...result.post, sourceId: sourceId(job.ref) };
+    const post = { ...result.post, sourceId: canonicalSourceId };
     await putPost(store, post);
     if (post.raw) count('raw');
     await markIngested(bucket, note.objectId, post.id, note.url);

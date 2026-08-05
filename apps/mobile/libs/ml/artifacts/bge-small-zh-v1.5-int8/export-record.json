@@ -1,0 +1,113 @@
+{
+  "artifactProvenance": {
+    "outputOrtSha256": "624579516ed6817e98352d0f5493ce6550cbb15246f71e0fecfb56a9fcebce47",
+    "quantizedOnnxSha256": "b77c59a73180349efb188d9545e1ac513b3b5f557a5d19aeb0b72fbe369686e9",
+    "recordedAt": "2026-08-05T07:40:05.394454+00:00",
+    "sourceMode": "reused_quantized_onnx"
+  },
+  "fixtureInputs": {
+    "goldenSha256": "4759ab385029733a4899f72d60268526835901713268b2cc1d76d28165f2961b",
+    "tokenizerCorpusSha256": "ea76fb0a85ab1cf120b6c60dea3c64ea0ab1be918265ba934311d39f10c90358"
+  },
+  "modelId": "BAAI/bge-small-zh-v1.5",
+  "modelRevision": "7999e1d3359715c523056ef9478215996d62a620",
+  "observed": {
+    "artifactByteSize": 24058536,
+    "artifactSha256": "624579516ed6817e98352d0f5493ce6550cbb15246f71e0fecfb56a9fcebce47",
+    "goldenAgreement": 0.9153846153846154,
+    "goldenFailedPairIds": [
+      "hant-034",
+      "tag-094",
+      "short-100",
+      "tag-194",
+      "hard-201",
+      "hard-202",
+      "hard-203",
+      "hard-209",
+      "hard-212",
+      "hard-213",
+      "hard-220",
+      "hard-221",
+      "hard-225",
+      "hard-227",
+      "hard-230",
+      "hard-231",
+      "hard-235",
+      "hard-237",
+      "hard-238",
+      "hard-239",
+      "hard-242",
+      "hard-260"
+    ],
+    "goldenHardNegativeAgreedPairs": 42,
+    "goldenHardNegativePairCount": 60,
+    "goldenPairCount": 260,
+    "goldenWilsonLower": 0.8752147519833466,
+    "installByteSize": 24168401,
+    "reducedOpsConfigByteSize": 1059,
+    "reducedOpsConfigSha256": "662ca8fefb8c5b5e2653fb3197c7fd3bdfb656d7d27bf65a3cf16d95f1c23580",
+    "tokenizerConfigSha256": "1ef3a88570fff1589e25f2f127e5213185e2da5169a4eb7896eeb2bc7a9765b0",
+    "tokenizerReferenceCaseCount": 798,
+    "tokenizerReferenceSha256": "dc497cad9e93ceede6286705a60c7c2caa5e9a7910c2fa094e959cb1d3e1b841",
+    "vocabularySha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"
+  },
+  "pipelineInputs": {
+    "requirementsSha256": "c08818a3547f13a1ea5cbcf079b87b00f9282872c4ddb5dd1ca69578fca40b74",
+    "scriptSha256": "fa417815903b0b5387cf02fea121dcc7c81de1a0aed7c3943080023a23b615d9"
+  },
+  "quantization": {
+    "activationType": "QUInt8",
+    "format": "QOperator",
+    "matMulConstBOnly": true,
+    "operators": [
+      "Gather",
+      "MatMul"
+    ],
+    "perChannel": true,
+    "reduceRange": false,
+    "weightSymmetric": true,
+    "weightType": "QInt8"
+  },
+  "recordedAt": "2026-08-05T08:21:38.443323+00:00",
+  "reusedQuantizedOnnxSha256": null,
+  "schemaVersion": 1,
+  "sourceMode": "reused_published_ort_for_regate",
+  "status": "passed",
+  "toolchain": {
+    "certifi": "2026.7.22",
+    "charset-normalizer": "3.4.9",
+    "coloredlogs": "15.0.1",
+    "filelock": "3.32.2",
+    "flatbuffers": "25.12.19",
+    "fsspec": "2026.7.0",
+    "huggingface-hub": "0.26.3",
+    "humanfriendly": "10.0",
+    "idna": "3.18",
+    "jinja2": "3.1.6",
+    "markupsafe": "3.0.3",
+    "mpmath": "1.3.0",
+    "networkx": "3.6.1",
+    "numpy": "1.26.4",
+    "onnx": "1.17.0",
+    "onnxruntime": "1.20.1",
+    "packaging": "26.3",
+    "protobuf": "7.35.1",
+    "python": "3.11.14",
+    "pyyaml": "6.0.3",
+    "regex": "2026.7.19",
+    "requests": "2.34.2",
+    "safetensors": "0.4.5",
+    "sympy": "1.13.1",
+    "tokenizers": "0.20.3",
+    "torch": "2.5.1",
+    "tqdm": "4.70.0",
+    "transformers": "4.46.3",
+    "typing-extensions": "4.16.0",
+    "urllib3": "2.7.0"
+  },
+  "upstreamExportRecord": {
+    "recordedAt": "2026-08-05T08:11:43.831808+00:00",
+    "sha256": "deb00b4a0c598c48beef240f36489320275ce98cc822daaad45b5ed01d6dd46b",
+    "sourceMode": "reused_published_ort_for_regate"
+  }
+}

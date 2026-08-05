@@ -200,6 +200,355 @@ export const AuthoredPostsResponseSchema = v.object({
   generatedAt: v.pipe(v.number(), v.integer()),
 });
 
+/* ── Candidate API ────────────────────────────────────────────────────────── */
+
+// `POST /v1/feed/candidates` — supply, not a feed.
+//
+// The server answers "these are safe, visible, unspent posts" and nothing more.
+// Ordering, weighting and every personal judgement happen on the device, which
+// is why this section has no `ranker` field and no `limit`-shaped promise about
+// what the user will end up seeing.
+//
+// One asymmetry runs through the whole section, and it is deliberate:
+//
+// - **Requests are `strictObject`.** An unknown key is rejected, not dropped.
+//   The privacy boundary in §4.1 is a promise about what the server *cannot*
+//   receive, and a field that is silently ignored is a field somebody can start
+//   sending — and somebody else can start reading — without anything failing.
+// - **Responses are `v.object`.** An unknown key is ignored, so a device
+//   running last month's build keeps working against a server that grew a
+//   field. Strictness here would buy nothing and cost every slow upgrader.
+
+/**
+ * The three supply lanes.
+ *
+ * A lane says *where a post came from*, not where it will be shown. The device
+ * keeps one reservoir shared by every cup and reports its shortfall per lane,
+ * so what travels is 「following 少 30 篇」 — never which cup is thirsty, and
+ * never why.
+ */
+export const CANDIDATE_LANES = ['following', 'channels', 'explore'] as const;
+
+export const CandidateLaneSchema = v.picklist(CANDIDATE_LANES);
+
+/** Most one lane may ask for in one sync. */
+export const CANDIDATE_NEED_PER_LANE_MAX = 40;
+
+/**
+ * Most all three lanes may ask for together — and therefore the most posts one
+ * response may carry (§5.4.2).
+ *
+ * Below 3 × `CANDIDATE_NEED_PER_LANE_MAX` on purpose: these are two different
+ * limits doing two different jobs. The per-lane cap stops one lane from
+ * monopolising a sync; the total caps selected candidates and the response
+ * body. Server-side visibility filters may inspect a larger bounded hot-index
+ * window, but they never increase the number of candidate bodies returned. A
+ * client that wants a full 40 from one lane has to want less from the others.
+ */
+export const CANDIDATE_NEED_TOTAL_MAX = 90;
+
+/**
+ * Most post ids a request may exclude.
+ *
+ * `exclude` is bandwidth, not correctness. Duplicates are prevented by the lane
+ * cursors and by the client de-duplicating on post id when it merges — seeing
+ * the same post twice means `exclude` did not reach that far, which is expected
+ * rather than a bug. So the cap is not a compromise to be widened later: sending
+ * the whole reservoir would tell the server exactly what this device is holding,
+ * which is the thing §4.1 exists to prevent.
+ */
+export const CANDIDATE_EXCLUDE_MAX = 200;
+
+/**
+ * Most invalidations one response itemises before it stops itemising.
+ *
+ * Past this the server sets `resetReservoir` instead. That is the opposite of a
+ * truncation: a short list plus a flag that says 「這批不完整，全部丟掉」 is
+ * honest, a short list presented as the whole set is the silent-truncation lie
+ * that `coveredSince` exists to prevent elsewhere.
+ */
+export const CANDIDATE_INVALIDATIONS_MAX = 200;
+
+/** An opaque server-minted position. Bounded because we mint it. */
+const CandidateCursorValueSchema = v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(512)));
+
+/**
+ * Where each lane, and the policy stream, left off — as the request sends it.
+ *
+ * `null` and absent mean the same thing: start from the top. A device that has
+ * never synced has nothing to send, and making it spell out four nulls to say so
+ * is ceremony.
+ *
+ * `policy` is not a lane. It marks how far this device has caught up on
+ * hide / delete / block events, so invalidations come back in the same request
+ * as the candidates they invalidate — one round trip that either succeeds
+ * whole or fails whole, rather than a second call that can fail on its own and
+ * leave the device rendering something the server has already withdrawn.
+ */
+export const CandidateCursorInputSchema = v.strictObject({
+  following: v.optional(CandidateCursorValueSchema, null),
+  channels: v.optional(CandidateCursorValueSchema, null),
+  explore: v.optional(CandidateCursorValueSchema, null),
+  policy: v.optional(CandidateCursorValueSchema, null),
+});
+
+const LaneNeedSchema = v.pipe(
+  v.number(),
+  v.integer(),
+  v.minValue(0),
+  v.maxValue(CANDIDATE_NEED_PER_LANE_MAX)
+);
+
+/**
+ * How short each lane's raw inventory is.
+ *
+ * Counted *before* cup, avoid and semantic filtering, and never converted
+ * through the current recipe's sweetness — the number has to mean the same
+ * thing whichever cup happens to be open, or the shape of the request starts
+ * describing the recipe.
+ *
+ * Zero is the default for a missing lane, and the whole object defaults to
+ * zeroes. Under-serving is the safe failure here, the same way `includeRaw`
+ * defaults to false on the server's own candidate queries: a request that
+ * forgot to say what it wants gets nothing, not the maximum.
+ */
+export const CandidateNeedSchema = v.pipe(
+  v.strictObject({
+    following: v.optional(LaneNeedSchema, 0),
+    channels: v.optional(LaneNeedSchema, 0),
+    explore: v.optional(LaneNeedSchema, 0),
+  }),
+  v.check(
+    (need) => need.following + need.channels + need.explore <= CANDIDATE_NEED_TOTAL_MAX,
+    `Total need across lanes must not exceed ${CANDIDATE_NEED_TOTAL_MAX}`
+  )
+);
+
+/**
+ * The §4.1 roll call: fields this API refuses outright.
+ *
+ * `strictObject` is what actually enforces it, and it enforces more than this —
+ * every unknown key is rejected, including the ones nobody has invented yet. The
+ * list is here because the boundary is a product commitment rather than a
+ * side-effect of a validator setting: it names the things that must never travel
+ * so the test can prove each one bounces, and so a route can answer with a
+ * specific error rather than a generic parse failure.
+ *
+ * Removing `strictObject` would not fail a type check. Removing it and finding
+ * this list still red in CI is the point.
+ */
+export const FORBIDDEN_CANDIDATE_REQUEST_FIELDS = [
+  // Cups: which one, what it is called, how many there are.
+  'cupId',
+  'cupIds',
+  'cupName',
+  'cups',
+  'cupCount',
+  // Recipe.
+  'sweetness',
+  'ice',
+  'iceLevel',
+  'toppings',
+  'avoid',
+  'avoidKeywords',
+  // On-device model output.
+  'embedding',
+  'embeddings',
+  'similarity',
+  'cosineSimilarity',
+  'score',
+  'scores',
+  // Behaviour we do not merely refuse to rank on — we never collect it (§3.3).
+  'dwell',
+  'dwellMs',
+  'scrollVelocity',
+  'viewability',
+  // 「多一點／少一點」 stays on the device.
+  'feedback',
+  // The client's ranking, in either form: the reasons, or the order itself.
+  'explanation',
+  'rankingExplanation',
+  'ranking',
+] as const;
+
+/**
+ * What a sync asks for.
+ *
+ * POST rather than GET because three cursors, three counts and up to 200 ids do
+ * not belong in a URL — the request is read-only regardless.
+ *
+ * Guests send no `Authorization` header at all: Following comes back empty and
+ * Channels holds only the instance's presets, without the server having to be
+ * told that this device has no account.
+ */
+export const CandidateRequestSchema = v.strictObject({
+  cursor: v.optional(CandidateCursorInputSchema, {
+    following: null,
+    channels: null,
+    explore: null,
+    policy: null,
+  }),
+  need: v.optional(CandidateNeedSchema, {
+    following: 0,
+    channels: 0,
+    explore: 0,
+  }),
+  exclude: v.optional(
+    v.pipe(
+      v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(128))),
+      v.maxLength(CANDIDATE_EXCLUDE_MAX)
+    ),
+    []
+  ),
+});
+
+/** Cursors as the response echoes them. `null` means that lane is spent. */
+export const CandidateCursorSchema = v.object({
+  following: CandidateCursorValueSchema,
+  channels: CandidateCursorValueSchema,
+  explore: CandidateCursorValueSchema,
+  policy: CandidateCursorValueSchema,
+});
+
+/**
+ * Why a post was supplied — the path it travelled, not a recommendation.
+ *
+ * 「你追蹤的人發的」 is a fact about acquisition. 「為你推薦」 would be a claim
+ * about the reader, and the server has nothing to base one on. Everything that
+ * could be mistaken for the second kind — topping match, length fit, freshness —
+ * is computed on the device and never appears here.
+ *
+ * A post that arrives down several lanes is sent once with several reasons. The
+ * body is not duplicated and no reason is invented to fill a lane that came back
+ * empty (§5.4.2).
+ *
+ * `following` carries a label because for a remote actor the handle *is* the
+ * identity; `subscribed_source` carries the canonical source id because a
+ * source's label is derived and the device already holds the subscription list
+ * it can be derived from. Preset sources also arrive as `subscribed_source`:
+ * whether a source is a preset lives on `SourceSummary.preset`, and encoding it
+ * a second time here would give it a second chance to disagree with itself.
+ */
+export const DeliveryReasonSchema = v.variant('kind', [
+  v.object({
+    kind: v.literal('following'),
+    /** `@someone@example.social` — the followed actor, as it federates. */
+    label: v.string(),
+  }),
+  v.object({
+    kind: v.literal('subscribed_source'),
+    /** `tag:example.social:%E5%92%96%E5%95%A1`. Matches `SourceSummary.id`. */
+    sourceId: v.string(),
+  }),
+  /**
+   * Everything visible that cleared the instance's own floor. No label: there
+   * is no relationship to name, and inventing one would turn a supply path into
+   * a claim about the reader.
+   */
+  v.object({ kind: v.literal('explore') }),
+]);
+
+export const CandidateSchema = v.object({
+  /**
+   * The whole existing `Post`, unchanged.
+   *
+   * The device ranks on `heat`, `category`, `createdAt`, `topics` and text. It
+   * may render `reactions` and `viewerReaction`, and it must not read either as
+   * a ranking input — that rule moved to the client along with the ranker, it
+   * did not lapse.
+   */
+  post: PostSchema,
+  /** At least one: a candidate the server cannot account for is a bug. */
+  deliveryReasons: v.pipe(v.array(DeliveryReasonSchema), v.minLength(1)),
+});
+
+/**
+ * Per lane: this lane has no more to give under the current cursor.
+ *
+ * A lane that ran into the hot-window edge is exhausted, not paginating. Handing
+ * back a cursor there would send the device round again for nothing.
+ */
+export const CandidateExhaustionSchema = v.object({
+  following: v.boolean(),
+  channels: v.boolean(),
+  explore: v.boolean(),
+});
+
+/**
+ * Per lane: the oldest post body this lane could have reached, same contract as
+ * `SearchResponse.coveredSince`.
+ *
+ * The candidate window is a window, not an archive. Following someone does not
+ * reach posts they wrote two years ago, because `evictColdBodies()` clears
+ * `posts.text` at whichever of its two gates arrives first — 180 days or 400k
+ * rows — and the row-count gate is driven by other people's servers, so the real
+ * edge can be far newer than 180 days. This value is **measured** from the
+ * cutoff that eviction actually applied, never the configured constant: printing
+ * 「找了 180 天內的貼文」 while the true window is three weeks is a confident
+ * number about something we did not look at.
+ *
+ * `null` when there is no measured cutoff yet — the device says nothing about
+ * coverage rather than guessing a date. Nullable, but never absent: a lane that
+ * omits the field is a lane that truncated without saying so.
+ */
+export const CandidateCoverageSchema = v.object({
+  following: v.nullable(v.pipe(v.number(), v.integer())),
+  channels: v.nullable(v.pipe(v.number(), v.integer())),
+  explore: v.nullable(v.pipe(v.number(), v.integer())),
+});
+
+/**
+ * What the device must withdraw before it renders anything from this sync.
+ *
+ * Hidden, deleted and blocked all reach the device late by construction — it is
+ * holding a local copy of something the server has since taken down. These
+ * arrive in the same request as the candidates so the withdrawal cannot fail
+ * separately from the delivery, and they are applied first.
+ *
+ * `resetReservoir` is the honest overflow: the policy cursor fell outside the
+ * 8-day tombstone retention, the site-wide policy version moved, or there were
+ * more than `CANDIDATE_INVALIDATIONS_MAX` events to name. The device throws the
+ * whole reservoir away. When it is true the two lists are advisory — the reset
+ * already supersedes them — and neither is a complete account of what changed,
+ * which is exactly what the flag says.
+ */
+export const CandidateInvalidationsSchema = v.pipe(
+  v.object({
+    postIds: v.pipe(v.array(v.string()), v.maxLength(CANDIDATE_INVALIDATIONS_MAX)),
+    authorIds: v.pipe(v.array(v.string()), v.maxLength(CANDIDATE_INVALIDATIONS_MAX)),
+    resetReservoir: v.boolean(),
+  }),
+  v.check(
+    (invalidations) =>
+      invalidations.resetReservoir ||
+      invalidations.postIds.length + invalidations.authorIds.length <= CANDIDATE_INVALIDATIONS_MAX,
+    `Total itemised invalidations must not exceed ${CANDIDATE_INVALIDATIONS_MAX} without a reservoir reset`
+  )
+);
+
+/**
+ * What a sync gets back.
+ *
+ * **No `ranker`.** `FeedResponse` carries one because the server really does
+ * rank that feed and the field names which ranker ran. Nothing ranks here — the
+ * array order is supply order and is explicitly not UI order — so a `ranker`
+ * field would be describing a step that did not happen, which is rule 8 with a
+ * schema around it (§3.1.2).
+ *
+ * `mode` stays, and stays authoritative: 宵夜模式 is a server rule, and a
+ * candidate API that shipped everything after 23:00 for the device to sort out
+ * would be the hole in the one rule the whole app is built on.
+ */
+export const CandidateResponseSchema = v.object({
+  candidates: v.pipe(v.array(CandidateSchema), v.maxLength(CANDIDATE_NEED_TOTAL_MAX)),
+  cursor: CandidateCursorSchema,
+  exhausted: CandidateExhaustionSchema,
+  coveredSince: CandidateCoverageSchema,
+  invalidations: CandidateInvalidationsSchema,
+  mode: FeedModeSchema,
+  generatedAt: v.pipe(v.number(), v.integer()),
+});
+
 export const TopicSummarySchema = v.object({
   name: v.string(),
   /**
@@ -371,7 +720,8 @@ export const SourceSummarySchema = v.object({
   /** `null` for a preset — nobody added it, so there is no date to show. */
   addedAt: v.nullable(v.pipe(v.number(), v.integer())),
   /**
-   * Posts attributed to this source. Exact — `posts.source_id` is indexed.
+   * Posts attributed to this source. Exact — `post_sources` is indexed and
+   * keeps every acquisition path when one object arrives through several.
    *
    * Deliberately *not* shown next to a preset. Posts imported before sources
    * were attributed carry no `source_id`, and their source cannot be recovered:
@@ -534,6 +884,17 @@ export type SoftenInput = v.InferOutput<typeof SoftenInputSchema>;
 export type FeedQuery = v.InferOutput<typeof FeedQuerySchema>;
 export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>;
 export type AuthoredPostsResponse = v.InferOutput<typeof AuthoredPostsResponseSchema>;
+export type CandidateLane = v.InferOutput<typeof CandidateLaneSchema>;
+export type CandidateCursor = v.InferOutput<typeof CandidateCursorSchema>;
+export type CandidateCursorInput = v.InferOutput<typeof CandidateCursorInputSchema>;
+export type CandidateNeed = v.InferOutput<typeof CandidateNeedSchema>;
+export type CandidateRequest = v.InferOutput<typeof CandidateRequestSchema>;
+export type DeliveryReason = v.InferOutput<typeof DeliveryReasonSchema>;
+export type Candidate = v.InferOutput<typeof CandidateSchema>;
+export type CandidateExhaustion = v.InferOutput<typeof CandidateExhaustionSchema>;
+export type CandidateCoverage = v.InferOutput<typeof CandidateCoverageSchema>;
+export type CandidateInvalidations = v.InferOutput<typeof CandidateInvalidationsSchema>;
+export type CandidateResponse = v.InferOutput<typeof CandidateResponseSchema>;
 export type Session = v.InferOutput<typeof SessionSchema>;
 export type ViolentModeInput = v.InferOutput<typeof ViolentModeInputSchema>;
 export type ViolentModeResponse = v.InferOutput<typeof ViolentModeResponseSchema>;

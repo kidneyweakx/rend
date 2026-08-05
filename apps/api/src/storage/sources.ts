@@ -3,7 +3,7 @@
 // Both sides are queried relationally: the app lists one account's sources,
 // the scheduler orders the whole registry by staleness, and unsubscribe asks
 // whether anybody remains. They therefore live in D1; imported post bodies stay
-// in R2 while `posts.source_id` supplies the per-source post index.
+// in R2 while `post_sources` supplies the authoritative per-source post index.
 
 import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
 import { formatSource, isPostCategory, parseSourceId, sourceId } from '@repo/core';
@@ -44,8 +44,7 @@ function fromRow(row: SourceRow): StoredSource | null {
   };
 }
 
-const SOURCE_COLUMNS =
-  'id, category, added_at, last_run_at, last_imported, last_problem';
+const SOURCE_COLUMNS = 'id, category, added_at, last_run_at, last_imported, last_problem';
 
 export async function getSource(store: Store, id: string): Promise<StoredSource | null> {
   const row = await store.db
@@ -140,7 +139,9 @@ export async function unsubscribe(store: Store, userId: string, id: string): Pro
 export async function listSubscriptions(store: Store, userId: string): Promise<StoredSource[]> {
   const { results } = await store.db
     .prepare(
-      `SELECT ${SOURCE_COLUMNS.split(', ').map((column) => `s.${column}`).join(', ')}
+      `SELECT ${SOURCE_COLUMNS.split(', ')
+        .map((column) => `s.${column}`)
+        .join(', ')}
        FROM source_subscriptions ss
        JOIN sources s ON s.id = ss.source_id
        WHERE ss.user_id = ?
@@ -227,7 +228,7 @@ export async function listSourcePosts(
  * How many posts each of these sources has brought in.
  *
  * One query for the whole list rather than one per source, and exact rather
- * than estimated — `posts_source` indexes exactly this. Hidden and uncooled
+ * than estimated — `post_sources_source` indexes exactly this. Hidden and uncooled
  * posts are excluded because the count sits next to a row you can tap, and it
  * should match what tapping it shows.
  *
@@ -243,9 +244,11 @@ export async function countPostsBySource(
   const placeholders = ids.map(() => '?').join(', ');
   const { results } = await store.db
     .prepare(
-      `SELECT source_id, COUNT(*) AS n FROM posts
-       WHERE source_id IN (${placeholders}) AND hidden_at IS NULL AND raw = 0
-       GROUP BY source_id`
+      `SELECT ps.source_id, COUNT(*) AS n
+       FROM post_sources ps
+       JOIN posts p ON p.id = ps.post_id
+       WHERE ps.source_id IN (${placeholders}) AND p.hidden_at IS NULL AND p.raw = 0
+       GROUP BY ps.source_id`
     )
     .bind(...ids)
     .all<{ source_id: string; n: number }>();

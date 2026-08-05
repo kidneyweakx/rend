@@ -1,23 +1,44 @@
-import { AuthCredentialListSchema, type AuthCredential } from '@repo/core';
+import { AuthCredentialListSchema, CREDENTIAL_LABEL_MAX, type AuthCredential } from '@repo/core';
 import { Stack, router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { RenameSheet } from '../../components/settings/RenameSheet';
 import { SettingsRow, SettingsSection } from '../../components/settings/SettingsList';
+import { SwipeToRemove } from '../../components/settings/SwipeToRemove';
 import { ThemedButton, ThemedText } from '../../components/themed';
 import { Spacing, bottomPad } from '../../constants/DesignSystem';
-import { ApiError, apiRequest, type ApiErrorCode } from '../../libs/api/client';
+import { apiRequest } from '../../libs/api/client';
 import { clearSession, requireToken } from '../../libs/api/session';
 import {
   AuthError,
+  authFailureFrom,
   deleteAccount,
   isAppleSupported,
   registerPasskey,
   signInWithApple,
   signOutOtherDevices,
+  type AuthFailure,
 } from '../../libs/auth';
 import { useSession } from '../../libs/auth/use-session';
 import { useT, type TranslationKey } from '../../libs/i18n';
+
+/**
+ * Anything that went wrong, as something we have words for.
+ *
+ * Every `AuthFailure` has an `auth.error.*` string; a raw API code like
+ * `not_found` does not, and would put a missing key on screen.
+ */
+function failureFor(caught: unknown): AuthFailure {
+  return caught instanceof AuthError ? caught.reason : authFailureFrom(caught);
+}
+
+/** What the rename sheet is working on, if it is open at all. */
+interface RenameState {
+  credential: AuthCredential;
+  busy: boolean;
+  error: AuthFailure | null;
+}
 
 /**
  * Every way into this account, and how to add or remove one.
@@ -32,13 +53,14 @@ export default function SecurityScreen() {
   const session = useSession();
 
   const [credentials, setCredentials] = useState<AuthCredential[] | null>(null);
-  const [error, setError] = useState<ApiErrorCode | AuthError['reason'] | null>(null);
+  const [error, setError] = useState<AuthFailure | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
   // Confirmation is worth showing: the whole action is invisible from this
   // device, so without it there is nothing to tell you it worked.
   const [signedOutOthers, setSignedOutOthers] = useState(false);
+  const [rename, setRename] = useState<RenameState | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -49,7 +71,7 @@ export default function SecurityScreen() {
       setCredentials(response.credentials);
       setError(null);
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.code : 'unknown');
+      setError(failureFor(caught));
     }
   }, []);
 
@@ -66,15 +88,19 @@ export default function SecurityScreen() {
       await ceremony();
       await load();
     } catch (caught) {
-      const reason = caught instanceof AuthError ? caught.reason : 'unknown';
+      const reason = failureFor(caught);
       if (reason !== 'cancelled') setError(reason);
     } finally {
       setBusy(false);
     }
   };
 
+  /** What the row calls this credential — the given name, else what kind it is. */
+  const nameOf = (credential: AuthCredential): string =>
+    credential.label ?? t(`settings.security.${credential.method}` as TranslationKey);
+
   const remove = (credential: AuthCredential) => {
-    Alert.alert(t('settings.security.remove'), credential.label ?? t(`settings.security.${credential.method}`), [
+    Alert.alert(t('settings.security.remove'), nameOf(credential), [
       { text: t('common.cancel'), style: 'cancel' },
       {
         text: t('settings.security.remove'),
@@ -88,12 +114,40 @@ export default function SecurityScreen() {
               });
               await load();
             } catch (caught) {
-              setError(caught instanceof ApiError ? caught.code : 'unknown');
+              setError(failureFor(caught));
             }
           })();
         },
       },
     ]);
+  };
+
+  /**
+   * Rename one credential.
+   *
+   * The server trims and folds a blank name back to "unnamed", so the list it
+   * answers with replaces ours — showing the text as typed would be showing
+   * something that is not what got stored.
+   */
+  const submitRename = (credential: AuthCredential, label: string) => {
+    setRename({ credential, busy: true, error: null });
+    void (async () => {
+      try {
+        const response = await apiRequest(
+          `/v1/auth/credentials/${encodeURIComponent(credential.id)}`,
+          {
+            method: 'PATCH',
+            body: { label: label.length > 0 ? label : null },
+            token: requireToken(),
+            schema: AuthCredentialListSchema,
+          }
+        );
+        setCredentials(response.credentials);
+        setRename(null);
+      } catch (caught) {
+        setRename({ credential, busy: false, error: failureFor(caught) });
+      }
+    })();
   };
 
   const onlyOne = (credentials?.length ?? 0) <= 1;
@@ -116,7 +170,7 @@ export default function SecurityScreen() {
               await signOutOtherDevices();
               setSignedOutOthers(true);
             } catch (caught) {
-              setError(caught instanceof AuthError ? caught.reason : 'unknown');
+              setError(failureFor(caught));
             } finally {
               setBusy(false);
             }
@@ -180,21 +234,37 @@ export default function SecurityScreen() {
             <SettingsRow icon="alert-circle-outline" label={t('settings.security.empty')} trailing="none" />
           ) : (
             credentials.map((credential) => (
-              <SettingsRow
+              // Swiping reveals removal; tapping opens the name. The gesture is
+              // the shortcut, never the only way — the hint under the section
+              // says both out loud, because a hidden action is not an action.
+              <SwipeToRemove
                 key={credential.id}
-                icon={credential.method === 'apple' ? 'logo-apple' : 'key-outline'}
-                label={credential.label ?? t(`settings.security.${credential.method}` as TranslationKey)}
-                description={t('settings.security.added', {
-                  date: new Date(credential.createdAt).toLocaleDateString(),
-                })}
-                value={onlyOne ? t('settings.security.last') : undefined}
-                onPress={onlyOne ? undefined : () => remove(credential)}
-                trailing="none"
-                destructive={!onlyOne}
-              />
+                label={t('settings.security.remove')}
+                enabled={!onlyOne}
+                onRemove={() => remove(credential)}>
+                <SettingsRow
+                  icon={credential.method === 'apple' ? 'logo-apple' : 'key-outline'}
+                  label={nameOf(credential)}
+                  description={t('settings.security.added', {
+                    date: new Date(credential.createdAt).toLocaleDateString(),
+                  })}
+                  onPress={() => setRename({ credential, busy: false, error: null })}
+                  trailing="none"
+                  haptic="selection"
+                />
+              </SwipeToRemove>
             ))
           )}
         </SettingsSection>
+
+        {/* Only once there is something to do it to. Both sentences describe
+            what this list can actually do right now — with a single credential
+            there is no removing, and saying otherwise would be a dead promise. */}
+        {credentials && credentials.length > 0 ? (
+          <ThemedText variant="captionSmall" tone="tertiary" style={styles.hint}>
+            {onlyOne ? t('settings.security.hint.renameOnly') : t('settings.security.hint')}
+          </ThemedText>
+        ) : null}
 
         <View style={styles.actions}>
           <ThemedButton
@@ -217,7 +287,7 @@ export default function SecurityScreen() {
 
         {error ? (
           <ThemedText variant="bodySmall" tone="error">
-            {t(`auth.error.${error}` as TranslationKey)}
+            {t(`auth.error.${error}`)}
           </ThemedText>
         ) : null}
 
@@ -266,7 +336,25 @@ export default function SecurityScreen() {
           />
         </SettingsSection>
       </ScrollView>
+
+      {/* Mounted only while renaming, and keyed by credential: the field seeds
+          itself on mount, so it can never open holding the previous row's name. */}
+      {rename ? (
+        <RenameSheet
+          key={rename.credential.id}
+          title={t('settings.security.rename')}
+          help={t('settings.security.rename.help')}
+          initialValue={rename.credential.label ?? ''}
+          placeholder={nameOf(rename.credential)}
+          maxLength={CREDENTIAL_LABEL_MAX}
+          busy={rename.busy}
+          error={rename.error ? t(`auth.error.${rename.error}`) : undefined}
+          onCancel={() => setRename(null)}
+          onSave={(value) => submitRename(rename.credential, value)}
+        />
+      ) : null}
     </>
+
   );
 }
 
@@ -277,5 +365,8 @@ const styles = StyleSheet.create({
   },
   actions: {
     gap: Spacing.xs,
+  },
+  hint: {
+    paddingHorizontal: Spacing.xs,
   },
 });

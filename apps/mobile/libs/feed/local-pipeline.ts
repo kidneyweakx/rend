@@ -1,0 +1,363 @@
+import {
+  allowedCategoriesAt,
+  rankCupDetailed,
+  SCORING_VERSION,
+  toRankable,
+  type AvoidRule,
+  type Cup,
+  type FeedMode,
+  type HardFilterReason,
+  type Post,
+  type Similarity,
+} from "@repo/core";
+import type { ReservoirEntry } from "../algorithm/types";
+import {
+  cosineSimilarity,
+  type EmbeddingAdapter,
+} from "../ml/embedding-adapter";
+import type {
+  EmbeddingInput,
+  EmbeddingModelState,
+  EmbeddingOutcome,
+  PostEmbeddingInput,
+  RulesFallbackReason,
+} from "../ml/types";
+
+export type LocalFallbackReason = "adapter_absent" | RulesFallbackReason;
+
+export type LocalPipelineFallback =
+  | { kind: "none" }
+  | {
+      kind: "rules";
+      reason: LocalFallbackReason;
+      state: EmbeddingModelState | null;
+    };
+
+export interface LocalDroppedDiagnostic {
+  postId: string;
+  reason: HardFilterReason;
+}
+
+export interface LocalPipelineOptions {
+  mode?: FeedMode;
+  now: number;
+  avoids?: readonly AvoidRule[];
+  blockedAuthorIds?: ReadonlySet<string> | readonly string[];
+  deletedPostIds?: ReadonlySet<string> | readonly string[];
+  dismissedPostIds?: ReadonlySet<string> | readonly string[];
+  embeddingAdapter?: Pick<
+    EmbeddingAdapter,
+    "getState" | "embedPosts" | "embedBatch"
+  >;
+  limit?: number;
+  semanticAvoidThreshold?: number;
+}
+
+export interface LocalPipelineResult {
+  ranked: Post[];
+  dropped: LocalDroppedDiagnostic[];
+  fallback: LocalPipelineFallback;
+  modelVersion: string | null;
+  scoringVersion: typeof SCORING_VERSION;
+  semanticActive: boolean;
+  suspendedSemanticAvoids: AvoidRule[];
+}
+
+interface SemanticRuleInput {
+  id: string;
+  text: string;
+}
+
+interface SemanticStage {
+  fallback: LocalPipelineFallback;
+  modelVersion: string | null;
+  similarity?: Similarity;
+}
+
+function fallbackReasonForState(
+  state: EmbeddingModelState,
+): RulesFallbackReason {
+  switch (state.kind) {
+    case "artifact_missing":
+      return "artifact_missing";
+    case "checksum_mismatch":
+      return "checksum_mismatch";
+    case "version_mismatch":
+      return "version_mismatch";
+    case "inference_failed":
+      return state.reason;
+    case "idle":
+    case "loading":
+    case "ready":
+      return "not_ready";
+  }
+}
+
+function readAdapterState(
+  adapter: Pick<EmbeddingAdapter, "getState">,
+): EmbeddingModelState | null {
+  try {
+    return adapter.getState();
+  } catch {
+    return null;
+  }
+}
+
+function rulesFallback(
+  reason: LocalFallbackReason,
+  state: EmbeddingModelState | null,
+): LocalPipelineFallback {
+  return { kind: "rules", reason, state };
+}
+
+function firstFallbackReason(
+  outcomes: readonly EmbeddingOutcome[],
+): RulesFallbackReason | null {
+  for (const outcome of outcomes) {
+    if (outcome.kind === "rules_fallback") return outcome.reason;
+  }
+  return null;
+}
+
+function collectEmbeddings(
+  ids: readonly string[],
+  outcomes: readonly EmbeddingOutcome[],
+  modelVersion: string,
+): Map<string, Float32Array> | RulesFallbackReason {
+  if (outcomes.length !== ids.length) return "throw";
+
+  const embeddings = new Map<string, Float32Array>();
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index];
+    const outcome = outcomes[index];
+    if (!id || !outcome) return "throw";
+    if (outcome.kind === "rules_fallback") return outcome.reason;
+    if (outcome.modelVersion !== modelVersion) return "version_mismatch";
+    embeddings.set(id, outcome.embedding);
+  }
+  return embeddings;
+}
+
+async function readSemanticStage(
+  entries: readonly ReservoirEntry[],
+  rules: readonly SemanticRuleInput[],
+  adapter: LocalPipelineOptions["embeddingAdapter"],
+): Promise<SemanticStage> {
+  if (rules.length === 0) {
+    return { fallback: { kind: "none" }, modelVersion: null };
+  }
+  if (!adapter) {
+    return {
+      fallback: rulesFallback("adapter_absent", null),
+      modelVersion: null,
+    };
+  }
+
+  const initialState = readAdapterState(adapter);
+  if (!initialState) {
+    return {
+      fallback: rulesFallback("throw", null),
+      modelVersion: null,
+    };
+  }
+  if (initialState.kind !== "ready") {
+    return {
+      fallback: rulesFallback(
+        fallbackReasonForState(initialState),
+        initialState,
+      ),
+      modelVersion: null,
+    };
+  }
+
+  const postInputs: PostEmbeddingInput[] = entries.map(({ post }) => ({
+    postId: post.id,
+    text: post.text,
+  }));
+  let postOutcomes: EmbeddingOutcome[];
+  try {
+    postOutcomes = await adapter.embedPosts(postInputs);
+  } catch {
+    const state = readAdapterState(adapter);
+    return {
+      fallback: rulesFallback("throw", state),
+      modelVersion: null,
+    };
+  }
+
+  const postFailure = firstFallbackReason(postOutcomes);
+  const postEmbeddings = postFailure
+    ? postFailure
+    : collectEmbeddings(
+        postInputs.map(({ postId }) => postId),
+        postOutcomes,
+        initialState.modelVersion,
+      );
+  const stateAfterPosts = readAdapterState(adapter);
+  if (stateAfterPosts?.kind !== "ready") {
+    return {
+      fallback: rulesFallback(
+        postFailure ??
+          (stateAfterPosts ? fallbackReasonForState(stateAfterPosts) : "throw"),
+        stateAfterPosts,
+      ),
+      modelVersion: null,
+    };
+  }
+  if (typeof postEmbeddings === "string") {
+    return {
+      fallback: rulesFallback(postEmbeddings, stateAfterPosts),
+      modelVersion: null,
+    };
+  }
+
+  const ruleInputs: EmbeddingInput[] = rules.map(({ text }) => ({
+    role: "query",
+    text,
+  }));
+  let ruleOutcomes: EmbeddingOutcome[];
+  try {
+    ruleOutcomes = await adapter.embedBatch(ruleInputs);
+  } catch {
+    const state = readAdapterState(adapter);
+    return {
+      fallback: rulesFallback("throw", state),
+      modelVersion: null,
+    };
+  }
+
+  const ruleFailure = firstFallbackReason(ruleOutcomes);
+  const ruleEmbeddings = ruleFailure
+    ? ruleFailure
+    : collectEmbeddings(
+        rules.map(({ id }) => id),
+        ruleOutcomes,
+        initialState.modelVersion,
+      );
+  const finalState = readAdapterState(adapter);
+  if (finalState?.kind !== "ready") {
+    return {
+      fallback: rulesFallback(
+        ruleFailure ??
+          (finalState ? fallbackReasonForState(finalState) : "throw"),
+        finalState,
+      ),
+      modelVersion: null,
+    };
+  }
+  if (typeof ruleEmbeddings === "string") {
+    return {
+      fallback: rulesFallback(ruleEmbeddings, finalState),
+      modelVersion: null,
+    };
+  }
+
+  const similarity: Similarity = (postId, ruleId) => {
+    const postEmbedding = postEmbeddings.get(postId);
+    const ruleEmbedding = ruleEmbeddings.get(ruleId);
+    if (!postEmbedding || !ruleEmbedding) return null;
+    try {
+      return cosineSimilarity(postEmbedding, ruleEmbedding);
+    } catch {
+      // Core treats a null reading as an unavailable rule for the whole batch.
+      return null;
+    }
+  };
+
+  return {
+    fallback: { kind: "none" },
+    modelVersion: finalState.modelVersion,
+    similarity,
+  };
+}
+
+function semanticRules(
+  cup: Cup,
+  avoids: readonly AvoidRule[],
+): SemanticRuleInput[] {
+  return [
+    ...cup.toppings
+      .filter((topping) => topping.kind === "semantic")
+      .map((topping) => ({ id: topping.id, text: topping.target })),
+    ...avoids
+      .filter((avoid) => avoid.kind === "semantic")
+      .map((avoid) => ({ id: avoid.id, text: avoid.target })),
+  ];
+}
+
+function limited<T>(items: T[], limit: number | undefined): T[] {
+  if (limit === undefined) return items;
+  return items.slice(0, Math.max(0, Math.trunc(limit)));
+}
+
+/** Rank a reservoir batch locally without exposing rendering-only post fields to core. */
+export async function runLocalPipeline(
+  entries: readonly ReservoirEntry[],
+  cup: Cup,
+  options: LocalPipelineOptions,
+): Promise<LocalPipelineResult> {
+  const avoids = options.avoids ?? [];
+  const mode = options.mode ?? "normal";
+  const allowedCategories = new Set(
+    allowedCategoriesAt(mode === "night_snack"),
+  );
+  const modeDropped: LocalDroppedDiagnostic[] = [];
+  const usableEntries = entries.filter((entry) => {
+    if (allowedCategories.has(entry.post.category)) return true;
+    modeDropped.push({ postId: entry.post.id, reason: "night_snack" });
+    return false;
+  });
+  const candidates = usableEntries.map(({ post, deliveryReasons }) =>
+    toRankable(post, deliveryReasons),
+  );
+  const postsById = new Map<string, Post>();
+  for (const entry of usableEntries) {
+    if (!postsById.has(entry.post.id)) postsById.set(entry.post.id, entry.post);
+  }
+
+  const stage = await readSemanticStage(
+    usableEntries,
+    semanticRules(cup, avoids),
+    options.embeddingAdapter,
+  );
+  const ranked = rankCupDetailed({
+    candidates,
+    recipe: {
+      sweetness: cup.sweetness,
+      ice: cup.ice,
+      toppings: cup.toppings,
+    },
+    now: options.now,
+    avoids,
+    blockedAuthorIds: options.blockedAuthorIds,
+    deletedPostIds: options.deletedPostIds,
+    dismissedPostIds: options.dismissedPostIds,
+    modelVersion: stage.modelVersion ?? undefined,
+    semanticAvoidThreshold:
+      stage.fallback.kind === "none"
+        ? options.semanticAvoidThreshold
+        : undefined,
+    similarity: stage.similarity,
+  });
+
+  const arrangedPosts = ranked.ranked.flatMap((candidate) => {
+    const post = postsById.get(candidate.id);
+    return post ? [post] : [];
+  });
+
+  return {
+    ranked: limited(arrangedPosts, options.limit),
+    dropped: [
+      ...modeDropped,
+      ...ranked.dropped.map(({ candidate, reason }) => ({
+        postId: candidate.id,
+        reason,
+      })),
+    ],
+    fallback: stage.fallback,
+    modelVersion: stage.modelVersion,
+    scoringVersion: SCORING_VERSION,
+    semanticActive: ranked.semanticActive,
+    suspendedSemanticAvoids: ranked.suspendedSemanticAvoids,
+  };
+}

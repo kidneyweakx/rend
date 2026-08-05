@@ -9,8 +9,17 @@ import { analyzeHeat, sourceId } from '@repo/core';
 import type { SourceRef } from '@repo/core';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { deleteAccount } from '../src/account/delete';
-import { createPostId, deletePost, hidePost, putPost, type StoredPost } from '../src/storage/posts';
 import {
+  associatePostSource,
+  createPostId,
+  deletePost,
+  getPost,
+  hidePost,
+  putPost,
+  type StoredPost,
+} from '../src/storage/posts';
+import {
+  countPostsBySource,
   countSubscriptions,
   dueSources,
   forgetSubscriptions,
@@ -151,11 +160,40 @@ describe('the per-source post index', () => {
   });
 
   test('does not index a post that came from nowhere', async () => {
-    const local: StoredPost = { ...imported(CAT, NOW), sourceId: null, remote: null };
+    const local: StoredPost = {
+      ...imported(CAT, NOW),
+      sourceId: null,
+      remote: null,
+    };
     await putPost(store, local);
 
     // A locally composed post has no source, so it belongs to no source's list.
     expect((await listSourcePosts(store, sourceId(CAT), 10)).postIds).toEqual([]);
+  });
+
+  test('one post keeps every source that acquired it while retaining its first provenance', async () => {
+    const first = imported(CAT, NOW);
+    await putPost(store, first);
+    await putPost(store, { ...first, sourceId: sourceId(MATTY) });
+
+    expect((await listSourcePosts(store, sourceId(CAT), 10)).postIds).toEqual([first.id]);
+    expect((await listSourcePosts(store, sourceId(MATTY), 10)).postIds).toEqual([first.id]);
+    expect(await countPostsBySource(store, [sourceId(CAT), sourceId(MATTY)])).toEqual(
+      new Map([
+        [sourceId(CAT), 1],
+        [sourceId(MATTY), 1],
+      ])
+    );
+    expect((await getPost(store, first.id))?.sourceId).toBe(sourceId(CAT));
+  });
+
+  test('associating a stale dedupe marker for a deleted post is a harmless no-op', async () => {
+    const deleted = imported(CAT, NOW);
+    await putPost(store, deleted);
+    await deletePost(store, deleted);
+
+    await expect(associatePostSource(store, deleted.id, sourceId(MATTY))).resolves.toBeUndefined();
+    expect((await listSourcePosts(store, sourceId(MATTY), 10)).postIds).toEqual([]);
   });
 });
 

@@ -4,6 +4,8 @@
 import {
   AuthoredPostsResponseSchema,
   BlockListSchema,
+  CandidateRequestSchema,
+  CandidateResponseSchema,
   DirectoryResponseSchema,
   FeedResponseSchema,
   LinkedAccountSchema,
@@ -21,6 +23,8 @@ import {
   ViolentModeResponseSchema,
   sourceId,
   type AuthoredPostsResponse,
+  type CandidateRequest,
+  type CandidateResponse,
   type CreatePostInput,
   type DirectoryResponse,
   type FeedResponse,
@@ -42,10 +46,10 @@ import {
   type SubscriptionsResponse,
   type TopicDirectoryResponse,
   type ViolentModeResponse,
-} from '@repo/core';
-import * as v from 'valibot';
-import { apiRequest } from './client';
-import { optionalToken as guestToken, requireToken as token } from './session';
+} from "@repo/core";
+import * as v from "valibot";
+import { apiRequest } from "./client";
+import { optionalToken as guestToken, requireToken as token } from "./session";
 
 export interface FetchFeedOptions {
   cursor?: string | null;
@@ -62,12 +66,27 @@ export async function fetchFeed({
   signal,
 }: FetchFeedOptions = {}): Promise<FeedResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set('cursor', cursor);
-  if (exclude?.length) query.set('exclude', exclude.slice(0, 50).join(','));
+  if (cursor) query.set("cursor", cursor);
+  if (exclude?.length) query.set("exclude", exclude.slice(0, 50).join(","));
 
   return apiRequest(`/v1/feed?${query.toString()}`, {
     token: guestToken(),
     schema: FeedResponseSchema,
+    signal,
+  });
+}
+
+/** Supply candidates for the client-owned reservoir; the server never ranks this response. */
+export async function fetchCandidates(
+  request: CandidateRequest,
+  signal?: AbortSignal,
+): Promise<CandidateResponse> {
+  const body = v.parse(CandidateRequestSchema, request);
+  return apiRequest("/v1/feed/candidates", {
+    method: "POST",
+    body,
+    token: guestToken(),
+    schema: CandidateResponseSchema,
     signal,
   });
 }
@@ -83,9 +102,13 @@ export async function fetchMyPosts({
   cursor,
   limit = 20,
   signal,
-}: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}): Promise<AuthoredPostsResponse> {
+}: {
+  cursor?: string | null;
+  limit?: number;
+  signal?: AbortSignal;
+} = {}): Promise<AuthoredPostsResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set('cursor', cursor);
+  if (cursor) query.set("cursor", cursor);
 
   return apiRequest(`/v1/posts/mine?${query.toString()}`, {
     token: token(),
@@ -95,26 +118,36 @@ export async function fetchMyPosts({
 }
 
 export async function createPost(input: CreatePostInput): Promise<Post> {
-  return apiRequest('/v1/posts', {
-    method: 'POST',
+  return apiRequest("/v1/posts", {
+    method: "POST",
     body: input,
     token: token(),
     schema: PostSchema,
   });
 }
 
-export async function fetchPost(id: string, signal?: AbortSignal): Promise<Post> {
-  return apiRequest(`/v1/posts/${id}`, { token: token(), schema: PostSchema, signal });
+export async function fetchPost(
+  id: string,
+  signal?: AbortSignal,
+): Promise<Post> {
+  return apiRequest(`/v1/posts/${id}`, {
+    token: token(),
+    schema: PostSchema,
+    signal,
+  });
 }
 
 export async function deletePost(id: string): Promise<void> {
-  await apiRequest(`/v1/posts/${id}`, { method: 'DELETE', token: token() });
+  await apiRequest(`/v1/posts/${id}`, { method: "DELETE", token: token() });
 }
 
 /** `kind: null` takes the reaction back. */
-export async function reactToPost(id: string, kind: ReactionKind | null): Promise<Post> {
+export async function reactToPost(
+  id: string,
+  kind: ReactionKind | null,
+): Promise<Post> {
   return apiRequest(`/v1/posts/${id}/reaction`, {
-    method: 'PUT',
+    method: "PUT",
     body: { kind },
     token: token(),
     schema: PostSchema,
@@ -128,10 +161,10 @@ export async function reactToPost(id: string, kind: ReactionKind | null): Promis
 export async function reportPost(
   postId: string,
   reason: ReportReason,
-  note?: string
+  note?: string,
 ): Promise<ReportResult> {
-  return apiRequest('/v1/moderation/reports', {
-    method: 'POST',
+  return apiRequest("/v1/moderation/reports", {
+    method: "POST",
     body: { postId, reason, note: note?.trim() || null },
     token: token(),
     schema: ReportResultSchema,
@@ -140,20 +173,20 @@ export async function reportPost(
 
 export async function blockAuthor(userId: string): Promise<void> {
   await apiRequest(`/v1/moderation/blocks/${encodeURIComponent(userId)}`, {
-    method: 'PUT',
+    method: "PUT",
     token: token(),
   });
 }
 
 export async function unblockAuthor(userId: string): Promise<void> {
   await apiRequest(`/v1/moderation/blocks/${encodeURIComponent(userId)}`, {
-    method: 'DELETE',
+    method: "DELETE",
     token: token(),
   });
 }
 
 export async function fetchBlocks(signal?: AbortSignal): Promise<BlockList> {
-  return apiRequest('/v1/moderation/blocks', {
+  return apiRequest("/v1/moderation/blocks", {
     token: token(),
     schema: BlockListSchema,
     signal,
@@ -161,8 +194,10 @@ export async function fetchBlocks(signal?: AbortSignal): Promise<BlockList> {
 }
 
 /** The softest-topics directory. Never a trending list — see the API's rank notes. */
-export async function fetchTopics(signal?: AbortSignal): Promise<TopicDirectoryResponse> {
-  return apiRequest('/v1/topics', {
+export async function fetchTopics(
+  signal?: AbortSignal,
+): Promise<TopicDirectoryResponse> {
+  return apiRequest("/v1/topics", {
     token: guestToken(),
     schema: TopicDirectoryResponseSchema,
     signal,
@@ -171,16 +206,23 @@ export async function fetchTopics(signal?: AbortSignal): Promise<TopicDirectoryR
 
 export async function fetchTopicFeed(
   topic: string,
-  { cursor, limit = 20, signal }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}
+  {
+    cursor,
+    limit = 20,
+    signal,
+  }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {},
 ): Promise<FeedResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set('cursor', cursor);
+  if (cursor) query.set("cursor", cursor);
 
-  return apiRequest(`/v1/topics/${encodeURIComponent(topic)}?${query.toString()}`, {
-    token: guestToken(),
-    schema: FeedResponseSchema,
-    signal,
-  });
+  return apiRequest(
+    `/v1/topics/${encodeURIComponent(topic)}?${query.toString()}`,
+    {
+      token: guestToken(),
+      schema: FeedResponseSchema,
+      signal,
+    },
+  );
 }
 
 /**
@@ -189,7 +231,7 @@ export async function fetchTopicFeed(
  */
 export async function search(
   query: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query });
   return apiRequest(`/v1/search?${params.toString()}`, {
@@ -206,9 +248,12 @@ export async function search(
  * resolves — this only upgrades the preview when the server has a better
  * softener (i.e. Gemini Flash) than the rules the device just ran.
  */
-export async function softenDraft(text: string, signal?: AbortSignal): Promise<SoftenResult> {
-  return apiRequest('/v1/soften', {
-    method: 'POST',
+export async function softenDraft(
+  text: string,
+  signal?: AbortSignal,
+): Promise<SoftenResult> {
+  return apiRequest("/v1/soften", {
+    method: "POST",
     body: { text },
     token: token(),
     schema: SoftenResultSchema,
@@ -225,8 +270,10 @@ export async function softenDraft(text: string, signal?: AbortSignal): Promise<S
  * them would put the empty screen back for exactly the people who have not
  * chosen anything yet.
  */
-export async function fetchSubscriptions(signal?: AbortSignal): Promise<SubscriptionsResponse> {
-  return apiRequest('/v1/sources', {
+export async function fetchSubscriptions(
+  signal?: AbortSignal,
+): Promise<SubscriptionsResponse> {
+  return apiRequest("/v1/sources", {
     token: guestToken(),
     schema: SubscriptionsResponseSchema,
     signal,
@@ -244,10 +291,10 @@ export async function fetchSubscriptions(signal?: AbortSignal): Promise<Subscrip
  */
 export async function probeSource(
   source: SourceRef,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ): Promise<SourceProbeResponse> {
-  return apiRequest('/v1/sources/probe', {
-    method: 'POST',
+  return apiRequest("/v1/sources/probe", {
+    method: "POST",
     body: { source },
     token: token(),
     schema: SourceProbeResponseSchema,
@@ -262,10 +309,10 @@ export async function probeSource(
  */
 export async function subscribeToSource(
   source: SourceRef,
-  category: PostCategory
+  category: PostCategory,
 ): Promise<SourceSummary> {
-  const response = await apiRequest('/v1/sources', {
-    method: 'POST',
+  const response = await apiRequest("/v1/sources", {
+    method: "POST",
     body: { source, category },
     token: token(),
     schema: SubscribeResponseSchema,
@@ -275,7 +322,7 @@ export async function subscribeToSource(
 
 export async function unsubscribeFromSource(source: SourceRef): Promise<void> {
   await apiRequest(`/v1/sources/${encodeURIComponent(sourceId(source))}`, {
-    method: 'DELETE',
+    method: "DELETE",
     token: token(),
   });
 }
@@ -283,16 +330,23 @@ export async function unsubscribeFromSource(source: SourceRef): Promise<void> {
 /** One source's posts, newest first. Still obeys 宵夜模式 — see `mode`. */
 export async function fetchSourcePosts(
   id: string,
-  { cursor, limit = 20, signal }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}
+  {
+    cursor,
+    limit = 20,
+    signal,
+  }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {},
 ): Promise<SourcePostsResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set('cursor', cursor);
+  if (cursor) query.set("cursor", cursor);
 
-  return apiRequest(`/v1/sources/${encodeURIComponent(id)}/posts?${query.toString()}`, {
-    token: guestToken(),
-    schema: SourcePostsResponseSchema,
-    signal,
-  });
+  return apiRequest(
+    `/v1/sources/${encodeURIComponent(id)}/posts?${query.toString()}`,
+    {
+      token: guestToken(),
+      schema: SourcePostsResponseSchema,
+      signal,
+    },
+  );
 }
 
 /**
@@ -302,9 +356,11 @@ export async function fetchSourcePosts(
  * it is what makes the next ingest round stop refusing hot posts. The app
  * mirrors the flag only so the red theme is on the first frame.
  */
-export async function setViolentMode(enabled: boolean): Promise<ViolentModeResponse> {
-  return apiRequest('/v1/account/violent-mode', {
-    method: 'PUT',
+export async function setViolentMode(
+  enabled: boolean,
+): Promise<ViolentModeResponse> {
+  return apiRequest("/v1/account/violent-mode", {
+    method: "PUT",
     body: { enabled },
     token: token(),
     schema: ViolentModeResponseSchema,
@@ -314,8 +370,10 @@ export async function setViolentMode(enabled: boolean): Promise<ViolentModeRespo
 /* ── 連結帳號 ─────────────────────────────────────────────────────────────── */
 
 /** Accounts elsewhere this account can publish as. Never carries the tokens. */
-export async function fetchLinkedAccounts(signal?: AbortSignal): Promise<LinkedAccountsResponse> {
-  return apiRequest('/v1/links', {
+export async function fetchLinkedAccounts(
+  signal?: AbortSignal,
+): Promise<LinkedAccountsResponse> {
+  return apiRequest("/v1/links", {
     token: token(),
     schema: LinkedAccountsResponseSchema,
     signal,
@@ -329,18 +387,23 @@ export async function fetchLinkedAccounts(signal?: AbortSignal): Promise<LinkedA
  * first person to link an account on a given host pays for one extra round
  * trip. Everyone after reuses the same client.
  */
-export async function startAccountLink(host: string): Promise<StartLinkResponse> {
-  return apiRequest('/v1/links/start', {
-    method: 'POST',
+export async function startAccountLink(
+  host: string,
+): Promise<StartLinkResponse> {
+  return apiRequest("/v1/links/start", {
+    method: "POST",
     body: { host },
     token: token(),
     schema: StartLinkResponseSchema,
   });
 }
 
-export async function completeAccountLink(code: string, state: string): Promise<LinkedAccount> {
-  const response = await apiRequest('/v1/links/complete', {
-    method: 'POST',
+export async function completeAccountLink(
+  code: string,
+  state: string,
+): Promise<LinkedAccount> {
+  const response = await apiRequest("/v1/links/complete", {
+    method: "POST",
     body: { code, state },
     token: token(),
     schema: v.object({ account: LinkedAccountSchema }),
@@ -350,7 +413,7 @@ export async function completeAccountLink(code: string, state: string): Promise<
 
 export async function unlinkAccount(host: string): Promise<void> {
   await apiRequest(`/v1/links/${encodeURIComponent(host)}`, {
-    method: 'DELETE',
+    method: "DELETE",
     token: token(),
   });
 }
@@ -362,15 +425,21 @@ export async function unlinkAccount(host: string): Promise<void> {
  * not re-rank. See the API route for why xrend proxies it instead of the app
  * calling fedidb.org directly.
  */
-export async function fetchDirectory(
-  { cursor, software, signal }: { cursor?: string | null; software?: string; signal?: AbortSignal } = {}
-): Promise<DirectoryResponse> {
+export async function fetchDirectory({
+  cursor,
+  software,
+  signal,
+}: {
+  cursor?: string | null;
+  software?: string;
+  signal?: AbortSignal;
+} = {}): Promise<DirectoryResponse> {
   const query = new URLSearchParams();
-  if (cursor) query.set('cursor', cursor);
-  if (software) query.set('software', software);
+  if (cursor) query.set("cursor", cursor);
+  if (software) query.set("software", software);
 
   const suffix = query.toString();
-  return apiRequest(`/v1/directory/servers${suffix ? `?${suffix}` : ''}`, {
+  return apiRequest(`/v1/directory/servers${suffix ? `?${suffix}` : ""}`, {
     token: guestToken(),
     schema: DirectoryResponseSchema,
     signal,

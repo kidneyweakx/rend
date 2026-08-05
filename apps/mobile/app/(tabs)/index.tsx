@@ -1,6 +1,6 @@
-import type { Post, TopicSummary } from '@repo/core';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Post, TopicSummary } from "@repo/core";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FlatList,
   RefreshControl,
@@ -8,28 +8,36 @@ import {
   StyleSheet,
   useWindowDimensions,
   View,
-} from 'react-native';
+} from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useSharedValue,
-} from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CapybaraLock } from '../../components/feed/CapybaraLock';
-import { FeedEmpty, FeedEnd, FeedError, FeedLoading } from '../../components/feed/FeedStates';
-import { NightSnackBanner } from '../../components/feed/NightSnackBanner';
-import { PostCard } from '../../components/feed/PostCard';
-import { SegmentedTabs, type Segment } from '../../components/feed/SegmentedTabs';
-import { TopicRow } from '../../components/feed/TopicRow';
-import { Skeleton, ThemedText } from '../../components/themed';
-import { Spacing, tabBarBottomPad } from '../../constants/DesignSystem';
-import { useTheme } from '../../context/ThemeContext';
-import { ApiError, type ApiErrorCode } from '../../libs/api/client';
-import { fetchTopics } from '../../libs/api/xrend';
-import { useCanWrite } from '../../libs/auth/use-can-write';
-import { useFeed } from '../../libs/feed/use-feed';
-import { useGrindLock } from '../../libs/feed/use-grind-lock';
-import { useT } from '../../libs/i18n';
-import { useShowOriginals } from '../../libs/prefs';
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { CapybaraLock } from "../../components/feed/CapybaraLock";
+import {
+  FeedEmpty,
+  FeedEnd,
+  FeedError,
+  FeedLoading,
+} from "../../components/feed/FeedStates";
+import { NightSnackBanner } from "../../components/feed/NightSnackBanner";
+import { PostCard } from "../../components/feed/PostCard";
+import {
+  SegmentedTabs,
+  type Segment,
+} from "../../components/feed/SegmentedTabs";
+import { TopicRow } from "../../components/feed/TopicRow";
+import { Skeleton, ThemedText } from "../../components/themed";
+import { Spacing, tabBarBottomPad } from "../../constants/DesignSystem";
+import { useTheme } from "../../context/ThemeContext";
+import { ApiError, type ApiErrorCode } from "../../libs/api/client";
+import { fetchTopics } from "../../libs/api/xrend";
+import { useCanWrite } from "../../libs/auth/use-can-write";
+import { useFeed } from "../../libs/feed/use-feed";
+import { useGrindLock } from "../../libs/feed/use-grind-lock";
+import { useT } from "../../libs/i18n";
+import { useShowOriginals } from "../../libs/prefs";
 
 export default function FeedScreen() {
   const t = useT();
@@ -39,7 +47,8 @@ export default function FeedScreen() {
   const { width } = useWindowDimensions();
   const [showOriginals] = useShowOriginals();
   const { requireAccount } = useCanWrite();
-  const { state, refresh, loadMore, applyPost, removePost } = useFeed();
+  const { state, refresh, loadMore, applyPost, removePost, removeAuthor } =
+    useFeed();
   const grind = useGrindLock();
 
   // The pager's offset lives on the UI thread — the underline reads it there
@@ -58,7 +67,7 @@ export default function FeedScreen() {
       pagerRef.current?.scrollTo({ x: index * width, animated: true });
       setPage(index);
     },
-    [width]
+    [width],
   );
 
   // A refresh trigger, not a load trigger: `refresh()` without `force` is a
@@ -68,7 +77,7 @@ export default function FeedScreen() {
   useFocusEffect(
     useCallback(() => {
       void refresh();
-    }, [refresh])
+    }, [refresh]),
   );
 
   const renderItem = useCallback(
@@ -78,9 +87,10 @@ export default function FeedScreen() {
         alwaysShowOriginal={showOriginals}
         onChanged={applyPost}
         onRemoved={removePost}
+        onAuthorBlocked={removeAuthor}
       />
     ),
-    [applyPost, removePost, showOriginals]
+    [applyPost, removePost, showOriginals],
   );
 
   // `status === 'cold'` is the only path to a skeleton — it means nothing has
@@ -90,24 +100,27 @@ export default function FeedScreen() {
   // mode filters most of a window out, and `useFeed` is already walking to the
   // next one. Saying "nobody has posted" there would be a claim we cannot make.
   const body =
-    state.status === 'cold' ? (
+    state.status === "cold" ? (
       <FeedLoading />
-    ) : state.status === 'error' ? (
-      <FeedError code={state.error ?? 'unknown'} onRetry={() => void refresh(true)} />
+    ) : state.status === "error" ? (
+      <FeedError
+        code={state.error ?? "unknown"}
+        onRetry={() => void refresh(true)}
+      />
     ) : state.posts.length > 0 ? null : state.nextCursor !== null ? (
       <FeedLoading />
     ) : (
       <FeedEmpty
         onCompose={() => {
           if (!requireAccount()) return;
-          router.push('/compose');
+          router.push("/compose");
         }}
       />
     );
 
   const segments: Segment[] = [
-    { key: 'all', label: t('feed.segment.all') },
-    { key: 'topics', label: t('feed.segment.topics') },
+    { key: "all", label: t("feed.segment.all") },
+    { key: "topics", label: t("feed.segment.topics") },
   ];
 
   const contentPadding = tabBarBottomPad(insets) + Spacing.xxl;
@@ -117,7 +130,8 @@ export default function FeedScreen() {
       style={[
         styles.screen,
         { backgroundColor: theme.background.primary, paddingTop: insets.top },
-      ]}>
+      ]}
+    >
       <View style={styles.header}>
         <ThemedText variant="headlineLarge">xrend</ThemedText>
       </View>
@@ -141,7 +155,8 @@ export default function FeedScreen() {
           const settled = Math.round(event.nativeEvent.contentOffset.x / width);
           setPage((current) => (current === settled ? current : settled));
         }}
-        style={styles.pager}>
+        style={styles.pager}
+      >
         <View style={{ width }}>
           <FlatList
             data={body ? [] : state.posts}
@@ -159,13 +174,20 @@ export default function FeedScreen() {
                 tintColor={theme.text.tertiary}
               />
             }
-            ListHeaderComponent={state.mode === 'night_snack' ? <NightSnackBanner /> : null}
+            ListHeaderComponent={
+              state.mode === "night_snack" ? <NightSnackBanner /> : null
+            }
             ListHeaderComponentStyle={styles.banner}
             ListEmptyComponent={body}
             ListFooterComponent={
-              !body && state.nextCursor === null && state.posts.length > 0 ? <FeedEnd /> : null
+              !body && state.nextCursor === null && state.posts.length > 0 ? (
+                <FeedEnd />
+              ) : null
             }
-            contentContainerStyle={[styles.content, { paddingBottom: contentPadding }]}
+            contentContainerStyle={[
+              styles.content,
+              { paddingBottom: contentPadding },
+            ]}
           />
         </View>
 
@@ -204,7 +226,7 @@ function TopicDirectory({ bottomPadding }: { bottomPadding: number }) {
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
-        setError(caught instanceof ApiError ? caught.code : 'unknown');
+        setError(caught instanceof ApiError ? caught.code : "unknown");
       });
     return () => controller.abort();
   }, [attempt]);
@@ -217,10 +239,10 @@ function TopicDirectory({ bottomPadding }: { bottomPadding: number }) {
       ListHeaderComponent={
         <View style={styles.directoryHeader}>
           <ThemedText variant="titleSmall" tone="tertiary">
-            {t('topic.directory.title')}
+            {t("topic.directory.title")}
           </ThemedText>
           <ThemedText variant="captionSmall" tone="tertiary">
-            {t('topic.directory.help')}
+            {t("topic.directory.help")}
           </ThemedText>
         </View>
       }
@@ -235,7 +257,7 @@ function TopicDirectory({ bottomPadding }: { bottomPadding: number }) {
           </View>
         ) : (
           <ThemedText variant="bodyMedium" tone="secondary">
-            {t('topic.directory.empty')}
+            {t("topic.directory.empty")}
           </ThemedText>
         )
       }

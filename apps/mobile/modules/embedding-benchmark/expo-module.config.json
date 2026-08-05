@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["EmbeddingBenchmarkModule"]
+  },
+  "android": {
+    "modules": ["app.xrend.embeddingbenchmark.EmbeddingBenchmarkModule"]
+  }
+}

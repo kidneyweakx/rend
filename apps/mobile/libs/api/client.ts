@@ -51,7 +51,7 @@ function codeFor(status: number, raw: string | undefined): ApiErrorCode {
 }
 
 export interface RequestOptions<TSchema extends v.GenericSchema> {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   token?: string | null;
   /** Omit for endpoints that return no body. */

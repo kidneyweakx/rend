@@ -45,6 +45,18 @@ function userCredentialPrefix(userId: string): string {
   return `auth/users/${userId}/creds/`;
 }
 
+/**
+ * Where an index entry lives.
+ *
+ * Apple gets one fixed slot per account because an account holds at most one
+ * Apple link; passkeys are keyed by credential id. Derived from a stored entry
+ * rather than from a request parameter — the id in `apple:<sub>` is not the key
+ * it was written under.
+ */
+function credentialIndexKey(userId: string, entry: CredentialIndexEntry): string {
+  return `${userCredentialPrefix(userId)}${entry.method === 'apple' ? 'apple' : entry.id}`;
+}
+
 /** Challenges are base64url already; anything else is not one we issued. */
 function isSafeSegment(value: string): boolean {
   return /^[A-Za-z0-9_-]{1,512}$/.test(value);
@@ -102,11 +114,9 @@ export async function putPasskey(bucket: R2Bucket, passkey: StoredPasskey): Prom
     bucket.put(`${PASSKEY_PREFIX}${passkey.credentialId}`, JSON.stringify(passkey), {
       httpMetadata: { contentType: 'application/json' },
     }),
-    bucket.put(
-      `${userCredentialPrefix(passkey.userId)}${passkey.credentialId}`,
-      JSON.stringify(entry),
-      { httpMetadata: { contentType: 'application/json' } }
-    ),
+    bucket.put(credentialIndexKey(passkey.userId, entry), JSON.stringify(entry), {
+      httpMetadata: { contentType: 'application/json' },
+    }),
   ]);
 }
 
@@ -122,6 +132,44 @@ export async function updatePasskeyCounter(
     JSON.stringify({ ...passkey, counter }),
     { httpMetadata: { contentType: 'application/json' } }
   );
+}
+
+/**
+ * Rename one credential. Nothing else about it changes.
+ *
+ * The passkey object carries a copy of the label, so it is rewritten too —
+ * leaving it stale would make the two disagree, and a re-registration reading
+ * the old copy would put the name back.
+ *
+ * Takes the entry rather than an id so the caller has already proved the
+ * credential belongs to this account.
+ */
+export async function renameCredential(
+  bucket: R2Bucket,
+  userId: string,
+  entry: CredentialIndexEntry,
+  label: string | null
+): Promise<CredentialIndexEntry> {
+  const updated: CredentialIndexEntry = { ...entry, label };
+  const writes: Promise<unknown>[] = [
+    bucket.put(credentialIndexKey(userId, entry), JSON.stringify(updated), {
+      httpMetadata: { contentType: 'application/json' },
+    }),
+  ];
+
+  if (entry.method === 'passkey') {
+    const passkey = await getPasskey(bucket, entry.id);
+    if (passkey) {
+      writes.push(
+        bucket.put(`${PASSKEY_PREFIX}${entry.id}`, JSON.stringify({ ...passkey, label }), {
+          httpMetadata: { contentType: 'application/json' },
+        })
+      );
+    }
+  }
+
+  await Promise.all(writes);
+  return updated;
 }
 
 export async function deletePasskey(
@@ -160,7 +208,7 @@ export async function putAppleLink(
       JSON.stringify({ userId, linkedAt: now }),
       { httpMetadata: { contentType: 'application/json' } }
     ),
-    bucket.put(`${userCredentialPrefix(userId)}apple`, JSON.stringify(entry), {
+    bucket.put(credentialIndexKey(userId, entry), JSON.stringify(entry), {
       httpMetadata: { contentType: 'application/json' },
     }),
   ]);
