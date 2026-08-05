@@ -40,6 +40,7 @@ dist
 # Misc
 .DS_Store
 *.pem
+.superpowers/
 
 # Local build output. `eas build --local` drops an 18 MB archive per run next to
 # the app; they are regenerable and there is no version of this repo that wants
