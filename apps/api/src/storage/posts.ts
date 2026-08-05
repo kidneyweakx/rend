@@ -1097,6 +1097,9 @@ export async function listCandidateLanes(
   };
 
   const ctes: string[] = [];
+  const candidateBranches: string[] = [];
+  const metadataBranches: string[] = [];
+  const invalidationBranches: string[] = [];
   const branches: string[] = [];
   // A guest blocks nobody, so there is no list to materialise and no correlated
   // subquery to run per row.
@@ -1181,14 +1184,14 @@ export async function listCandidateLanes(
          LIMIT ${bind(need[lane])}
        )`
     );
-    branches.push(
+    metadataBranches.push(
       `SELECT 'meta:${lane}' AS lane, MAX(id) AS id, NULL AS author_id,
               NULL AS category, NULL AS heat, COUNT(*) AS created_at,
               NULL AS source_id
        FROM lane_${lane}_scan`
     );
     if (lane === 'explore') {
-      branches.push(
+      candidateBranches.push(
         `SELECT '${lane}' AS lane, id, author_id, category, heat, created_at,
                 NULL AS source_id
          FROM lane_${lane}_ids`
@@ -1197,7 +1200,7 @@ export async function listCandidateLanes(
       // First choose at most `need` unique posts, then expand the matching
       // provenance. Expanding before LIMIT lets two tags on one post consume
       // two candidate slots and hides the next post.
-      branches.push(
+      candidateBranches.push(
         `SELECT '${lane}' AS lane, li.id, li.author_id, li.category, li.heat,
                 li.created_at, ps.source_id
          FROM lane_${lane}_ids li
@@ -1205,6 +1208,24 @@ export async function listCandidateLanes(
          JOIN lane_${lane}_sources ls ON ls.source_id = ps.source_id`
       );
     }
+  }
+
+  // D1 allows only five terms in one compound SELECT. Keep each lane's union
+  // in its own CTE, then make the final union a small fixed shape: candidates,
+  // metadata, invalidations and covered-since.
+  if (candidateBranches.length > 0) {
+    ctes.push(`candidate_rows AS (${candidateBranches.join('\nUNION ALL\n')})`);
+    branches.push(
+      `SELECT lane, id, author_id, category, heat, created_at, source_id
+       FROM candidate_rows`
+    );
+  }
+  if (metadataBranches.length > 0) {
+    ctes.push(`candidate_meta AS (${metadataBranches.join('\nUNION ALL\n')})`);
+    branches.push(
+      `SELECT lane, id, author_id, category, heat, created_at, source_id
+       FROM candidate_meta`
+    );
   }
 
   const policy = policyPosition(cursors.policy, now);
@@ -1216,7 +1237,7 @@ export async function listCandidateLanes(
     const at = bind(since);
     // One past the cap, which is how overflow is detected rather than assumed.
     const cap = bind(CANDIDATE_INVALIDATIONS_MAX + 1);
-    branches.push(
+    invalidationBranches.push(
       `SELECT 'hidden' AS lane, id AS id, ${PADDING}
        FROM (SELECT id FROM posts WHERE hidden_at >= ${at} ORDER BY hidden_at LIMIT ${cap})`,
       `SELECT 'deleted' AS lane, post_id AS id, ${PADDING}
@@ -1226,6 +1247,11 @@ export async function listCandidateLanes(
        FROM (SELECT blocked_id FROM blocks
              WHERE blocker_id = ${viewer()} AND created_at >= ${at}
              ORDER BY created_at LIMIT ${cap})`
+    );
+    ctes.push(`candidate_invalidations AS (${invalidationBranches.join('\nUNION ALL\n')})`);
+    branches.push(
+      `SELECT lane, id, author_id, category, heat, created_at, source_id
+       FROM candidate_invalidations`
     );
   }
 

@@ -576,6 +576,35 @@ describe('the plan behind the budget', () => {
     expect(sourceSet).toContain('json_each');
     expect(sourceSet).not.toContain('VALUES');
   });
+
+  test('a policy sync keeps each D1 compound select under the five-term limit', async () => {
+    const calls = spyOnPrepare(store.db);
+    const presetSourceIds = Array.from(
+      { length: 18 },
+      (_, index) => `tag:preset-${index}.example:topic`,
+    );
+
+    await listCandidateLanes(
+      store,
+      ask({
+        viewerId: null,
+        presetSourceIds,
+        need: { following: 0, channels: 1, explore: 1 },
+        cursors: {
+          following: null,
+          channels: 'channel-cursor',
+          explore: 'explore-cursor',
+          policy: `v1:${NOW - 1}`,
+        },
+      }),
+    );
+
+    const query = calls.find((call) => call.sql.includes('candidate-supply-query'))?.sql;
+    if (!query) throw new Error('candidate query was not captured');
+    expect(query).toContain('candidate_rows AS');
+    expect(query).toContain('candidate_meta AS');
+    expect(query).toContain('candidate_invalidations AS');
+  });
 });
 
 describe('what a lane is allowed to supply', () => {
