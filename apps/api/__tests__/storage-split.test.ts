@@ -98,7 +98,14 @@ describe('reading a page of posts', () => {
    */
   test('a whole feed request costs no R2 operations at all', async () => {
     await createUser(store, NOW, 'u_me');
-    const posts = await Promise.all(Array.from({ length: 20 }, (_, i) => write(NOW - i * 60_000)));
+    // The route uses the real server clock to enforce night-snack mode. Keep
+    // this storage-cost fixture eligible in both day and night so the test is
+    // about R2 access, not the time at which the suite happens to run.
+    const posts = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        write(NOW - i * 60_000, { category: 'food_treaty' })
+      )
+    );
     await setReaction(store, posts[0]!.id, 'u_me', 'sip');
     await blockUser(store, 'u_me', 'u_nobody', NOW);
     const before = { reads: store.reads(), writes: store.writes() };
