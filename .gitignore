@@ -25,6 +25,13 @@ ios/
 !apps/mobile/modules/embedding-benchmark/android/**
 !apps/mobile/modules/embedding-benchmark/ios/
 !apps/mobile/modules/embedding-benchmark/ios/**
+
+# The native benchmark module is source-controlled, but its local Gradle
+# project state and native intermediates are not.
+.gradle/
+apps/mobile/modules/embedding-benchmark/android/.cxx/
+apps/mobile/modules/embedding-benchmark/android/build/
+apps/mobile/modules/embedding-benchmark/ios/build/
 *.jks
 *.p8
 *.p12
