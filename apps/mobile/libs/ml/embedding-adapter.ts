@@ -127,8 +127,25 @@ export class EmbeddingAdapter {
   initialize(): Promise<EmbeddingModelState> {
     if (this.#state.kind === "ready") return Promise.resolve(this.#state);
     if (this.#initializePromise) return this.#initializePromise;
-    this.#initializePromise = this.#initialize();
-    return this.#initializePromise;
+    const initialization = this.#initialize();
+    this.#initializePromise = initialization;
+    void initialization.then(
+      (state) => {
+        if (
+          this.#initializePromise === initialization &&
+          (state.kind === "artifact_missing" ||
+            state.kind === "inference_failed")
+        ) {
+          this.#initializePromise = null;
+        }
+      },
+      () => {
+        if (this.#initializePromise === initialization) {
+          this.#initializePromise = null;
+        }
+      },
+    );
+    return initialization;
   }
 
   async embed(input: EmbeddingInput): Promise<EmbeddingOutcome> {

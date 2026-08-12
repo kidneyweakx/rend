@@ -207,6 +207,42 @@ describe("EmbeddingAdapter", () => {
     expect(harness.counts.creates).toBe(0);
   });
 
+  test("retries initialization after a transient artifact read failure", async () => {
+    let attempts = 0;
+    const harness = createHarness({
+      artifactProvider: {
+        async prepare() {
+          attempts += 1;
+          if (attempts === 1) {
+            return { kind: "artifact_missing", detail: "bundle_unreadable" };
+          }
+          return {
+            kind: "ready",
+            files: {
+              model: { byteSize: 10, path: "/persistent/model.onnx" },
+              tokenizerConfig: {
+                byteSize: 2,
+                path: "/persistent/tokenizer_config.json",
+              },
+              vocabulary: { byteSize: 3, path: "/persistent/vocab.txt" },
+            },
+          };
+        },
+      },
+    });
+
+    expect(await harness.adapter.initialize()).toEqual({
+      kind: "artifact_missing",
+      detail: "bundle_unreadable",
+    });
+    expect(await harness.adapter.initialize()).toEqual({
+      kind: "ready",
+      modelVersion: readyManifest.model.version,
+    });
+    expect(attempts).toBe(2);
+    expect(harness.counts.creates).toBe(1);
+  });
+
   test("maps artifact preparation throws and checksum failures to explicit fallback states", async () => {
     const thrown = createHarness({
       artifactProvider: {

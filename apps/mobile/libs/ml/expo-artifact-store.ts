@@ -6,7 +6,10 @@ import type {
   ArtifactLocation,
   ArtifactRole,
 } from "./artifact-provider";
-import { assertBundledAssetUri, bundledArtifactModule } from "./bundled-assets";
+import {
+  bundledArtifactModule,
+  resolveBundledAssetUri,
+} from "./bundled-assets";
 import { Sha256 } from "./sha256";
 import type { ReadyEmbeddingArtifactManifest } from "./types";
 
@@ -88,11 +91,7 @@ export class ExpoArtifactFileStore implements ArtifactFileStore {
     // `bundledArtifactModule` only returns static numeric Metro modules. In a
     // release build Expo resolves these from the app bundle; no model URL is accepted here.
     const asset = Asset.fromModule(bundledArtifactModule(role));
-    assertBundledAssetUri(asset.uri);
-    if (!asset.localUri) await asset.downloadAsync();
-    const localUri = asset.localUri;
-    if (!localUri)
-      throw new Error("Bundled embedding asset has no local file URI");
+    const localUri = await resolveBundledAssetUri(asset);
     await new File(localUri).copy(temporary, { overwrite: true });
   }
 
