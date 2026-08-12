@@ -88,6 +88,45 @@ export const RemoteOriginSchema = v.object({
   url: v.string(),
 });
 
+/**
+ * How many pictures one post carries.
+ *
+ * Mastodon's own ceiling, which is where nearly all of these come from. A post
+ * that arrived with more keeps the first four — and `remote.url` is one tap away
+ * for whatever did not fit.
+ */
+export const MAX_POST_IMAGES = 4;
+
+/**
+ * A picture on somebody else's server.
+ *
+ * xrend never stores one. `url` points at the origin instance's own media host
+ * and the phone loads it from there — an image is a *reference* to the canonical
+ * post's media in exactly the way `remote.url` is a reference to the post. There
+ * is no upload path, no R2 object and no proxy.
+ *
+ * Everything but `url` is nullable because the two ingest paths know different
+ * amounts: Mastodon's API hands over dimensions, alt text and a blurhash, while
+ * a bare ActivityPub `Document` often carries none of them. A missing value is
+ * null and the card handles not knowing — it never guesses a shape or invents a
+ * description (rule 8).
+ */
+export const PostImageSchema = v.object({
+  /** Always `https:`. Loaded by the phone, directly from the origin instance. */
+  url: v.pipe(v.string(), v.url()),
+  /**
+   * Intrinsic size, so the card can reserve the right box before the bytes
+   * arrive. Both or neither — an aspect ratio needs the pair, and half of one is
+   * worse than none because it looks like an answer.
+   */
+  width: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  height: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  /** The author's own description. Never generated — null when they wrote none. */
+  alt: v.nullable(v.string()),
+  /** BlurHash, when the origin published one. Drawn while the bytes are in flight. */
+  blurhash: v.nullable(v.string()),
+});
+
 export const PostSchema = v.object({
   id: v.string(),
   author: AuthorSchema,
@@ -108,6 +147,33 @@ export const PostSchema = v.object({
   topics: v.array(TopicSchema),
   /** `null` for a post written in xrend. */
   remote: v.nullable(RemoteOriginSchema),
+  /**
+   * Pictures attached to the original post, hotlinked from its own server.
+   *
+   * Always empty for a post written in xrend: there is no upload path, so a
+   * local post cannot have one. Non-empty only on federated posts, and even then
+   * the URLs address the origin instance — nothing here is served by xrend.
+   *
+   * The softener does not touch these. It rewrites Chinese text and has no
+   * opinion about a photograph, so the honest position is that an image arrives
+   * exactly as its author published it. What keeps the obvious hole shut is
+   * upstream of this field: a post whose author marked it sensitive, or attached
+   * a content warning to, is refused at the door rather than un-warned.
+   *
+   * Optional-with-default rather than required, and the asymmetry is the point:
+   * `InferOutput` is non-optional, so the API still cannot build a `Post` without
+   * deciding this, while a *parse* of a body that predates the field succeeds and
+   * gets `[]`. Two readers depend on that. A Worker deploy is instant but an app
+   * update rolls out over days, so a required field here would mean the old
+   * server breaks every new install — and a Worker rollback would break them all
+   * again. The same tolerance keeps an upgrade from invalidating the MMKV
+   * viewport and the SQLite reservoir, which validate cached posts through this
+   * schema and would otherwise drop every row written by the previous build.
+   *
+   * `[]` is the honest default: a post stored before the ingest read attachments
+   * has no pictures on record, which is exactly what an empty list says.
+   */
+  images: v.optional(v.array(PostImageSchema), []),
   /**
    * Imported without being cooled — 暴力模式 content.
    *
@@ -874,6 +940,7 @@ export const ErrorResponseSchema = v.object({
 
 export type Author = v.InferOutput<typeof AuthorSchema>;
 export type RemoteOrigin = v.InferOutput<typeof RemoteOriginSchema>;
+export type PostImage = v.InferOutput<typeof PostImageSchema>;
 export type Post = v.InferOutput<typeof PostSchema>;
 export type TopicSummary = v.InferOutput<typeof TopicSummarySchema>;
 export type TopicDirectoryResponse = v.InferOutput<typeof TopicDirectoryResponseSchema>;

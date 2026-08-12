@@ -20,8 +20,10 @@
 // reported as `auth_required` rather than worked around.
 
 import type { SourceProblem } from '@repo/core';
+import { imagesFromActivityPub } from './attachments';
 import { htmlToText } from './html';
 import type { RemoteNote } from './ingest';
+import { asArray, firstString, safeUrl, typeOf } from './jsonld';
 
 const ACCEPT =
   'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
@@ -58,6 +60,7 @@ interface JsonLdObject {
   cc?: unknown;
   sensitive?: boolean;
   tag?: unknown;
+  attachment?: unknown;
   object?: unknown;
   actor?: unknown;
   inReplyTo?: unknown;
@@ -104,31 +107,6 @@ function problemFor(status: number): SourceProblem {
   if (status === 401 || status === 403 || status === 422) return 'auth_required';
   if (status === 404 || status === 410) return 'not_found';
   return 'unsupported';
-}
-
-function asArray(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  return value === undefined || value === null ? [] : [value];
-}
-
-function typeOf(value: JsonLdObject): string[] {
-  return asArray(value.type).filter((entry): entry is string => typeof entry === 'string');
-}
-
-function firstString(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      const found = firstString(entry);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (typeof value === 'object' && value !== null) {
-    const href = (value as { href?: unknown }).href;
-    return typeof href === 'string' ? href : null;
-  }
-  return null;
 }
 
 function isPublic(object: JsonLdObject): boolean {
@@ -182,14 +160,6 @@ async function resolveActor(host: string, user: string): Promise<JsonLdObject | 
 
   const actor = await getJson(actorUrl);
   return typeof actor === 'number' ? problemFor(actor) : actor;
-}
-
-function safeUrl(value: string): URL | null {
-  try {
-    return new URL(value);
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -288,6 +258,9 @@ function noteFrom(activity: JsonLdObject, host: string, fallbackUser: string): P
     host: authorHost,
     text,
     topics: hashtags(note),
+    // Read off the note, not the activity: the pictures belong to the object the
+    // author published, and a `Create` wrapper carries none of its own.
+    images: imagesFromActivityPub(note.attachment),
     createdAt: Number.isFinite(published) ? published : Date.now(),
     isArticle,
   };

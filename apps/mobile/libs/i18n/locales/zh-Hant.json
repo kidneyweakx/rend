@@ -197,6 +197,8 @@
   "post.daysAgo": "{count} 天前",
   "post.remote": "來自 {host}",
   "post.openOriginal": "看原始貼文",
+  "post.image.untitled": "圖片",
+  "post.image.failed": "這張圖載不到",
   "post.menu": "更多",
   "post.hidden": "被檢舉後收起來了，只有你看得到",
   "report.action": "檢舉這則",

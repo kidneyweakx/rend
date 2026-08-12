@@ -1,0 +1,34 @@
+-- Remote pictures become something the feed can render.
+--
+-- Until now no layer of xrend carried an attachment: ingest never read
+-- `media_attachments`, no column held one, and `PostSchema` had no field. The
+-- feed was text because the pipeline was text. See §2.2 of
+-- docs/specs/2026-08-05-client-owned-feed-cups-design.md, whose "no media model"
+-- non-goal this narrows: still no media *understanding* and still no media
+-- ranking bonus — only display.
+--
+-- One column, holding a JSON array of `{url, width, height, alt, blurhash}`.
+--
+-- A column and not the R2 body, which was the actual decision here. The body
+-- would have been free — `putPost` already archives the whole post as JSON — but
+-- the feed reads zero R2 objects, and it keeps that property by answering
+-- entirely from the row. Sourcing image URLs from R2 would put one GET per post
+-- back on the hot path, which is the regression `__tests__/storage-split.test.ts`
+-- exists to prevent. So the URLs live where the rest of the render-critical
+-- index lives.
+--
+-- The cost is D1 bytes, and it is bounded on purpose rather than by hope:
+-- `MAX_POST_IMAGES` caps the array at four and `attachments.ts` caps each URL's
+-- length, so a row's worst case is under a kilobyte and the realistic case is
+-- the 12 bytes of `NULL`. Against `TEXT_WINDOW_ROWS` that is a rounding error
+-- next to the two text columns it sits beside.
+--
+-- Nullable with no default: existing rows read back as NULL, `toPost()` turns
+-- that into `[]`, and no post is retroactively claimed to have a picture.
+--
+-- Deliberately *not* cleared by `evictColdBodies()`. That sweep nulls `text` and
+-- `original_text` because R2 is their permanent home; these URLs are not xrend's
+-- content at all, they are a few hundred bytes of reference, and a row that lost
+-- them would have to read R2 to draw a card. An evicted row leaves the hot-window
+-- partial indexes and stops being a candidate anyway, so nothing pays for this.
+ALTER TABLE posts ADD COLUMN images_json TEXT;

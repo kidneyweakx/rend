@@ -350,7 +350,9 @@ bun run ios
 | 登入路由 404 | `WEBAUTHN_RP_ID`（或 `FEDIVERSE_DOMAIN`）/ `APPLE_AUDIENCES` 沒設 |
 | 別的站台追蹤不到 | `FEDIVERSE_DOMAIN` 沒設 → 所有 AP 路由 404。設了就要跟真實對外主機名一致 |
 | inbox 一直 401 | 簽章驗證失敗。`verifySignature` 要求同時涵蓋 `(request-target)`、`digest`、`date`，而且 keyId 必須跟 actor 同 origin |
-| feed 忽然要讀 R2 | 有人把 `posts.text` 的熱窗 fallback 當成常態路徑了。見〈儲存分層〉 |
+| 明明有圖的貼文卻沒圖 | 先看 `images_json` 是不是 NULL。是的話問題在 ingest：`attachments.ts` 會拒掉非 `https:`、`gifv`／video、SVG。不是的話問題在手機 —— `expo-image` 是原生模組，Expo Go 不會有圖 |
+| 純圖無字的貼文一則都沒進來 | 那是設計。`htmlToText` 之後沒字就記 `skipped.empty`，見 spec §21.4 最後一段 |
+| feed 忽然要讀 R2 | 有人把 `posts.text` 的熱窗 fallback 當成常態路徑了。見〈儲存分層〉。圖片 URL 刻意留在 D1 欄位就是為了不破這條 |
 | 貼文列表出現空白卡片 | D1 有列但 R2 沒內文且熱窗已過。`getPosts` 應該把它丟掉 —— 檢查 `resolve()` |
 | 測試說 schema 少一欄 | `migrations/*.sql` 是唯一真相，`fake-d1.ts` 直接讀它 |
 | 讀取舊貼文時某個欄位是 undefined | 舊的列缺欄位。在 `storage/posts.ts` 的 `toPost()` 補預設值，不要在使用端加 `??`；新欄位一律給 `DEFAULT` |
@@ -456,8 +458,19 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 1. **熱的貼文直接不收。** xrend 不會把一場架降溫之後轉貼；是不接。只有 calm 和 warm 進得來，warm 走跟本地貼文一樣的降溫器。
 2. **原文一定留著，而且一定連得回去。** `originalText` 存原封不動的文字，`remote.url` 指向正本，卡片一定要渲染 `<RemoteAttribution>`。把別人的句子改寫完再把真的那句藏起來，就是替人捏造發言。
 3. **分類由人宣告，不推測。** `#caturday` 是貓狗卡路里，因為有人在 `FEDIVERSE_SOURCES` 裡寫了。使用者自己加的來源也一樣 —— 訂閱的時候要選分類，第一個註冊的人說了算，後面的人沿用（見下面「聯邦訂閱」）。
-4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— xrend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。
+4. 只收 public、非 sensitive、非轉推。有 content warning 的直接跳過 —— xrend 沒有地方放警告，把警告拿掉再貼是無視作者的意思。**這條在有圖之後從禮貌變成防線**：降溫器讀中文字，對照片零能力，所以作者自己標的 `sensitive` 是唯一擋在來源和一張沒人看過的圖之間的東西。
 5. 收到 `Delete` 就真的刪掉。
+
+### 圖片是參照，不是內容（`fediverse/attachments.ts`）
+
+`PostSchema.images` 只有聯邦貼文會有東西 —— **沒有上傳路徑**，本地貼文永遠是 `[]`。
+
+- **hotlink，不落地。** 存的是來源站台 media host 的 URL，手機用 `expo-image` 直接去載。作者刪圖就真的不見，xrend 不會變成第二個 host。代價是讀者 IP 會洩漏給每個來源站台 —— 這是明知的取捨，見 spec §21.4。
+- **URL 進 `posts.images_json`（D1 欄位），不進 R2 body。** body 本來免費，但 feed 是零次 R2 讀取；從 body 取圖等於每張卡片一次 GET。所以 `evictColdBodies()` **不清**這一欄。
+- **`attachments.ts` 是 trust boundary。** 只收 `https:`、只收點陣圖（`image/svg+xml` 明確拒絕 —— `image/*` 會放它過）、只收 Mastodon 的 `type: 'image'`（`gifv` 是 mp4）、四張上限、每個字串都有長度上限。
+- **`preview_url` 優先於 `url`。** 原檔幾 MB，一頁 feed 四張是貴的滑動和不禮貌的取用。
+- **不知道就是 null。** 沒有 `meta` 就 `width`／`height` 都是 null（半個比例比沒有更糟，它看起來像答案），`PostImages` 改用固定框加 `contain`；沒有 `description` 就 `alt` 是 null，VoiceOver 唸通用標籤，**不生一句描述**。這是 rule 8。
+- **排序完全不看圖。** media bonus 不在第一版，因為那需要讀得懂圖的模型。
 
 ### 兩種進來的方式，不是備援關係
 

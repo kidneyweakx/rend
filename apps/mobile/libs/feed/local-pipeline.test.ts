@@ -32,6 +32,7 @@ function post(id: string, overrides: Partial<Post> = {}): Post {
     viewerReaction: null,
     topics: [],
     remote: null,
+    images: [],
     raw: false,
     hidden: false,
     ...overrides,

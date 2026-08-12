@@ -11,6 +11,7 @@
 // substituting one for the other would give someone posts they did not ask for.
 
 import type { SourceProblem } from '@repo/core';
+import { imagesFromMastodon, type MastodonAttachment } from './attachments';
 import { htmlToText } from './html';
 import type { RemoteNote } from './ingest';
 
@@ -36,6 +37,7 @@ interface MastodonStatus {
   reblog?: unknown;
   account?: MastodonAccount;
   tags?: { name?: string }[];
+  media_attachments?: MastodonAttachment[];
 }
 
 export type TagRead =
@@ -60,6 +62,7 @@ function noteFrom(status: MastodonStatus, host: string): RemoteNote | null {
     host: acct.includes('@') ? (acct.split('@')[1] ?? host) : host,
     text,
     topics: (status.tags ?? []).flatMap((tag) => (tag.name ? [tag.name] : [])),
+    images: imagesFromMastodon(status.media_attachments),
     createdAt: status.created_at ? Date.parse(status.created_at) : Date.now(),
   };
 }

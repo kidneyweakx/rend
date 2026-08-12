@@ -8,6 +8,7 @@ import { useSession } from "../../libs/auth/use-session";
 import { useT } from "../../libs/i18n";
 import { hapticsBridge } from "../../modules/haptics/hapticsBridge";
 import { ThemedSurface, ThemedText } from "../themed";
+import { PostImages } from "./PostImages";
 import { PostMenu } from "./PostMenu";
 import { ReactionBar } from "./ReactionBar";
 import { RemoteAttribution } from "./RemoteAttribution";
@@ -138,6 +139,17 @@ function PostCardComponent({
           </ThemedText>
         </View>
       ) : null}
+
+      {/* Under the text, above the topics — the pictures are part of what the
+          author said, and the chips are metadata about it. Empty for every post
+          written here: there is no upload path, so these only ever appear on a
+          federated post, hotlinked from the instance it came from. Damped with
+          the same number as the text so a spiky post fades as one object. */}
+      <PostImages
+        images={post.images}
+        opacity={damping.opacity}
+        postId={post.id}
+      />
 
       <TopicChips topics={post.topics} />
 

@@ -40,6 +40,7 @@ function post(id: string, authorId = `author-${id}`): Post {
     viewerReaction: null,
     topics: [],
     remote: null,
+    images: [],
     raw: false,
     hidden: false,
   };

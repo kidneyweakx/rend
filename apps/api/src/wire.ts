@@ -24,6 +24,10 @@ export function toWirePost(stored: StoredPost, reactions?: PostReactions): Post 
     viewerReaction: viewer,
     topics: stored.topics ?? [],
     remote: stored.remote ?? null,
+    // Hotlinks to the origin instance, never anything xrend hosts. Empty for
+    // every locally written post, and for a row stored before the ingest read
+    // attachments — see `toPost`.
+    images: stored.images ?? [],
     // The card needs to know so it can say so. A post that skipped the cooler
     // and renders like one that went through it is the lie rule 8 is about.
     raw: stored.raw === true,

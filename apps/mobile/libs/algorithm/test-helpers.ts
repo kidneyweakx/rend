@@ -65,6 +65,7 @@ export function makePost(overrides: Partial<Post> = {}): Post {
     heat: { level: 'calm', score: 0.08, signals: [] },
     hidden: false,
     id: `p_${sequence}`,
+    images: [],
     originalText: null,
     raw: false,
     reactions: { drift: 0, melt: 0, sip: 0 },

@@ -100,8 +100,10 @@ Client 負責所有個人化：
 - 保證 App 被 force quit 後仍能準時產生內容型 local notification。
 - 第一版跨裝置同步、配方分享或演算法市集。
 - 第一版把 ONNX、杯數或加料數綁到付費方案。
-- 第一版的圖片／影片理解或 media bonus。現有 `PostSchema` 沒有附件欄位；
-  在 ingest、storage、wire 與 UI 有完整媒體模型以前，不假裝知道貼文是否有照片。
+- 第一版的圖片／影片**理解**或 media bonus。排序器不知道貼文有沒有照片，也不會因為
+  有照片而加權 —— 那需要能讀圖的模型，我們沒有。
+  （原本這條連「顯示」一起排除，理由是沒有媒體模型。2026-08-06 只把**顯示**那半邊做掉，
+  見 §21.4：`PostSchema.images` 是純 hotlink 參照，排序完全不看它。）
 
 ---
 
@@ -1514,7 +1516,7 @@ harness；**跑出通過與否的那個數字不能委派** —— 沒有人能�
 - 杯子與行為資料不跨裝置同步；
 - guest 與不同 accounts 使用獨立 local namespace，不自動合併；
 - ONNX 初始 benchmark 使用 `bge-small-zh-v1.5`，必須過 prototype gate；
-- Media-aware ranking 不在第一版；
+- Media-aware **ranking** 不在第一版（顯示在，見 §21.4）；
 - Local Info Inbox 先於 OS notifications；
 - OS personalized alerts 是 best effort，不承諾即時。
 
@@ -1542,6 +1544,49 @@ harness；**跑出通過與否的那個數字不能委派** —— 沒有人能�
 
 **無。** 2026-08-05 的 grilling 已經把 §21.2 的 15 項全部收斂，這份文件可以直接當
 implementation plan 的輸入。
+
+### 21.4 2026-08-06：遠端圖片只做顯示
+
+§2.2 原本把圖片整條排除，理由是「在 ingest、storage、wire 與 UI 有完整媒體模型以前，
+不假裝知道貼文是否有照片」。那句話對的部分是**理解**，錯的部分是它連帶擋掉了顯示 ——
+而顯示不需要媒體模型，只需要一個 URL。
+
+實際的後果比「feed 沒有圖」更難看：Mastodon 上「一張照片 ＋ 一句短話」是最常見的貼法，
+`htmlToText` 之後如果一個字都沒剩，`noteFrom` 回 `null`，整篇記進 `skipped.empty`。
+也就是說圖文貼文不是進來了但圖沒畫，是**整類內容從來沒進過資料庫**。
+
+改成：
+
+| 做 | 不做 |
+|---|---|
+| ingest 讀 `media_attachments`／AP `attachment` | 自己發文上傳（沒有 endpoint、沒有配額、沒有 moderation） |
+| `posts.images_json` 一個 D1 欄位 | 複製或 proxy 進 R2 |
+| `PostSchema.images`（`url`／`width`／`height`／`alt`／`blurhash`） | 全螢幕檢視器、影片、GIF |
+| 手機用 `expo-image` 直接向來源站台載圖 | 任何 media 排序訊號 |
+
+四件釘死的性質：
+
+1. **URL 進 D1 欄位，不進 R2 body。** body 本來就免費（`putPost` 已經整包封存），
+   但 feed 是零次 R2 讀取 —— 從 body 取圖 URL 等於每張卡片一次 GET，正是
+   `__tests__/storage-split.test.ts` 存在的目的。`evictColdBodies()` 因此**不清**這一欄：
+   那不是內容，是幾百 bytes 的參照。
+2. **hotlink，不落地。** 圖片留在作者自己的伺服器，所以他刪掉就真的不見，xrend 不會變成
+   第二個 host。代價寫在下面。
+3. **`preview_url` 優先於 `url`。** 原檔是手機相機的幾 MB；一張卡片四張的 feed 對讀者是
+   貴的滑動，對捐頻寬給我們的站台是不禮貌的。Mastodon 自己的 timeline 也是給 preview，
+   而「照片更清楚」不是有水豚叫人別滑的 app 要競爭的軸。
+4. **降溫器對照片零能力，而且不假裝有。** 唯一把守是上游那條既有規則：作者自己標
+   `sensitive` 或加 content warning 的貼文本來就不收（`mastodon.ts` 的 `rejection()`、
+   `outbox.ts` 的 `note.sensitive`）。**那條 refusal 在文字時代是禮貌，現在是防線** ——
+   改它之前先讀這一段。
+
+已知代價，刻意接受：**hotlink 會把讀者的 IP 洩漏給每一個來源站台。** 換掉的方式是 proxy
+或搬進 R2，兩者都讓 xrend 變成別人圖片的再散布者並吃下儲存成本。目前選擇維持參照語意；
+要翻案的話動的只是 `attachments.ts` 產出的那個字串，不是資料模型。
+
+還有一件**沒有**跟著改：ingest 仍然要求貼文有文字。純圖無字的貼文照舊記進
+`skipped.empty` —— 那種卡片沒有任何可降溫的東西，而「圖文」要的是圖加文。要收純圖貼文
+是另一個決定。
 
 實作過程中會出現的參數（48 小時窗、24 小時半衰期、40／20 門檻、2000 上限）都標成
 `scoringVersion` 涵蓋的常數，是拿實際到貨速率調的旋鈕，不是需要回頭重開的設計決策。

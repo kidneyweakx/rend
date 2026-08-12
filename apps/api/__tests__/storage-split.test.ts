@@ -37,6 +37,15 @@ import { createFakeBucket } from './fake-bucket';
 const NOW = Date.parse('2026-08-04T06:00:00Z');
 const DAY = 24 * 60 * 60 * 1000;
 
+/** A federated picture, hotlinked. Nothing xrend stores — see `attachments.ts`. */
+const IMAGE = {
+  url: 'https://files.klog.tw/media/small/photo.jpg',
+  width: 460,
+  height: 345,
+  alt: '一碗滷肉飯',
+  blurhash: 'UFBWY6o8~qfhTKR:WCqk',
+} as const;
+
 /** Counts what actually reached the bucket, so "zero reads" can be asserted. */
 function countingStore(): Store & { reads: () => number; writes: () => number } {
   const bucket = createFakeBucket();
@@ -126,6 +135,32 @@ describe('reading a page of posts', () => {
     // Nothing wrote either — serving a read must not touch the archive in
     // either direction.
     expect(store.writes()).toBe(before.writes);
+  });
+
+  /**
+   * The same guarantee, once posts carry pictures.
+   *
+   * This is the reason `images_json` is a column rather than a field in the R2
+   * body — the body would have been free to write, and would have cost one GET
+   * per card to read. A feed of image posts is where that would have hurt most.
+   */
+  test('a page of posts with pictures still costs no R2 operations', async () => {
+    const second = { ...IMAGE, url: `${IMAGE.url}?2`, alt: null, blurhash: null };
+    const posts = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => write(NOW - i * 60_000, { images: [IMAGE, second] }))
+    );
+    const before = store.reads();
+
+    const page = await getPosts(
+      store,
+      posts.map((post) => post.id)
+    );
+
+    expect(store.reads()).toBe(before);
+    // Both round-tripped through the column whole, nulls included — a picture
+    // whose dimensions or alt text never arrived must not come back with
+    // invented ones.
+    expect(page[0]?.images).toEqual([IMAGE, second]);
   });
 
   test('the two storage calls behind it are the whole cost', async () => {
@@ -293,6 +328,26 @@ describe('the hot window', () => {
 
     expect(await evictColdBodies(store, NOW)).toBe(1);
     expect(await evictColdBodies(store, NOW)).toBe(0);
+  });
+
+  /**
+   * Image URLs are not content, they are a reference — so unlike `text` they
+   * have no archive to be read back from, and the sweep must leave them alone.
+   *
+   * Clearing them would make drawing an old card require an R2 GET for something
+   * that fits in a few hundred bytes on the row, which is the regression this
+   * whole file exists to prevent.
+   */
+  test('eviction does not take the image URLs with it', async () => {
+    const post = await write(NOW, { images: [IMAGE] });
+    await evictColdBodies(store, NOW, { windowRows: 0 });
+    const before = store.reads();
+
+    const read = await getPost(store, post.id);
+
+    expect(read?.images).toEqual([IMAGE]);
+    // One read, for the evicted body. Not two — the pictures came off the row.
+    expect(store.reads()).toBe(before + 1);
   });
 });
 

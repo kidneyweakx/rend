@@ -65,6 +65,7 @@ function post(overrides: Partial<Post> = {}): Post {
     viewerReaction: null,
     topics: ["咖啡"],
     remote: null,
+    images: [],
     raw: false,
     hidden: false,
     ...overrides,

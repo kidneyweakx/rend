@@ -32,6 +32,7 @@ const post = (id: string, overrides: Record<string, unknown> = {}) => ({
   viewerReaction: null,
   topics: [],
   remote: null,
+  images: [],
   raw: false,
   hidden: false,
   ...overrides,

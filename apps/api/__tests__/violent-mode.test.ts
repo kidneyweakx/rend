@@ -38,6 +38,7 @@ function note(text: string): RemoteNote {
     host: 'klog.tw',
     text,
     topics: ['日常'],
+    images: [],
     createdAt: NOW,
   };
 }

@@ -13,12 +13,19 @@
 //     mouth.
 //  3. **The category is declared by the operator per source, never inferred.**
 //     A `#caturday` source is 貓狗卡路里 because someone said so in config.
+//  4. **Pictures are referenced, never adopted.** An attachment is kept as a URL
+//     on the author's own server, so it stays theirs — it disappears when they
+//     delete it, and xrend never becomes a second host for it.
 //
 // Only public, non-sensitive, non-boosted posts are eligible; anything with a
-// content warning is skipped rather than un-warned.
+// content warning is skipped rather than un-warned. That refusal carries more
+// weight now that images render than it did when this was a text-only pipeline:
+// the softener reads Chinese words and has no opinion whatsoever about a
+// photograph, so an author's own `sensitive` flag is the only thing standing
+// between a source and a picture nobody here has looked at.
 
 import { POST_MAX_LENGTH, analyzeHeat, checkTopics, soften } from '@repo/core';
-import type { PostCategory, RemoteOrigin } from '@repo/core';
+import type { PostCategory, PostImage, RemoteOrigin } from '@repo/core';
 import type { StoredPost } from '../storage/posts';
 import { createPostId } from '../storage/posts';
 
@@ -32,6 +39,14 @@ export interface RemoteNote {
   /** Plain text; HTML has already been stripped. */
   text: string;
   topics: string[];
+  /**
+   * Pictures on the origin instance, already validated by `attachments.ts`.
+   *
+   * Required rather than optional so a third way into xrend cannot quietly
+   * arrive without deciding what to do about them. Empty is a fine answer — an
+   * actor outbox often has nothing to give here.
+   */
+  images: PostImage[];
   createdAt: number;
 }
 
@@ -107,6 +122,7 @@ export function ingestNote(
         softenedBy: 'none',
         createdAt: Number.isFinite(note.createdAt) ? note.createdAt : Date.now(),
         topics: checkTopics(note.topics).topics,
+        images: note.images,
         remote: {
           objectId: note.objectId,
           handle: note.handle,
@@ -145,6 +161,10 @@ export function ingestNote(
       softenedBy: changed ? result.engine : 'none',
       createdAt,
       topics: checkTopics(note.topics).topics,
+      // Carried across whether or not the cooler fired. The rewrite is of the
+      // author's sentence; their photograph is untouched either way, and the card
+      // links to the canonical post beside it.
+      images: note.images,
       remote,
     },
   };

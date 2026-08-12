@@ -27,6 +27,7 @@ import type {
   FeedMode,
   HeatReport,
   PostCategory,
+  PostImage,
   RemoteOrigin,
 } from '@repo/core';
 import {
@@ -68,6 +69,15 @@ export interface StoredPost {
   topics: string[];
   /** Set when the post arrived over ActivityPub rather than from this app. */
   remote?: RemoteOrigin | null;
+  /**
+   * Pictures on the origin instance's media host, referenced not copied.
+   *
+   * Only ever set by the fediverse ingest; there is no upload path, so a post
+   * written here has none. Unlike `text`, these are never evicted — they are a
+   * reference rather than content, and a row that lost them could not draw a
+   * card without reading R2.
+   */
+  images?: PostImage[];
   /** Which 聯邦來源 pulled this in, when one did. */
   sourceId?: string | null;
   /**
@@ -109,13 +119,15 @@ interface PostRow {
   source_id: string | null;
   remote_json: string | null;
   topics_json: string;
+  images_json: string | null;
   text: string | null;
   original_text: string | null;
 }
 
 const POST_COLUMNS =
   'id, author_id, category, heat, heat_json, softened_by, created_at,' +
-  ' hidden_at, raw, source_id, remote_json, topics_json, text, original_text';
+  ' hidden_at, raw, source_id, remote_json, topics_json, images_json,' +
+  ' text, original_text';
 
 /** Ranking only needs these five, so the candidate scan never reads a body. */
 const CANDIDATE_COLUMNS = 'id, author_id, category, heat, created_at';
@@ -154,6 +166,10 @@ function toPost(
     softenedBy: row.softened_by as StoredPost['softenedBy'],
     createdAt: row.created_at,
     topics: parseJson<string[]>(row.topics_json, []),
+    // `[]` for every row written before the column existed. A post from before
+    // the ingest read attachments genuinely has none on record, and inventing a
+    // placeholder for one would be claiming we know it had a picture.
+    images: parseJson<PostImage[]>(row.images_json, []),
     remote: parseJson<RemoteOrigin | null>(row.remote_json, null),
     sourceId: row.source_id,
     raw: row.raw === 1,
@@ -223,7 +239,7 @@ export async function putPost(store: Store, post: StoredPost): Promise<void> {
 export async function indexArchivedPost(store: Store, post: StoredPost): Promise<void> {
   const writePost = store.db
     .prepare(
-      `INSERT INTO posts (${POST_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO posts (${POST_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          category = excluded.category,
          heat = excluded.heat,
@@ -236,6 +252,7 @@ export async function indexArchivedPost(store: Store, post: StoredPost): Promise
          source_id = COALESCE(posts.source_id, excluded.source_id),
          remote_json = excluded.remote_json,
          topics_json = excluded.topics_json,
+         images_json = excluded.images_json,
          text = excluded.text,
          original_text = excluded.original_text`
     )
@@ -252,6 +269,9 @@ export async function indexArchivedPost(store: Store, post: StoredPost): Promise
       post.sourceId ?? null,
       post.remote ? JSON.stringify(post.remote) : null,
       JSON.stringify(post.topics ?? []),
+      // NULL rather than `'[]'` when there are none, which is most posts: every
+      // local one, and every remote one whose author attached nothing.
+      post.images?.length ? JSON.stringify(post.images) : null,
       post.text,
       post.originalText
     );

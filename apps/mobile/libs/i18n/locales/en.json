@@ -197,6 +197,8 @@
   "post.daysAgo": "{count}d ago",
   "post.remote": "from {host}",
   "post.openOriginal": "Open the original",
+  "post.image.untitled": "Picture",
+  "post.image.failed": "This picture would not load",
   "post.menu": "More",
   "post.hidden": "Hidden after reports — only you can see this",
   "report.action": "Report this",

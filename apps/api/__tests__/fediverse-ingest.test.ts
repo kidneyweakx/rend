@@ -13,6 +13,7 @@ const BASE: RemoteNote = {
   host: 'mastodon.social',
   text: '今天的滷味很軟爛，很好',
   topics: ['宵夜'],
+  images: [],
   createdAt: Date.parse('2026-08-02T06:00:00Z'),
 };
 
@@ -20,6 +21,18 @@ const note = (overrides: Partial<RemoteNote> = {}): RemoteNote => ({
   ...BASE,
   ...overrides,
 });
+
+/** Already through `attachments.ts` by the time ingest sees one. */
+const PHOTO = {
+  url: 'https://files.mastodon.social/media/small/photo.jpg',
+  width: 460,
+  height: 345,
+  alt: '一碗滷味',
+  blurhash: 'UFBWY6o8~qfhTKR:WCqk',
+};
+
+/** Hot enough that only 暴力模式 lets it in. Same text as the refusal test. */
+const HOT = '又是那些覺青在認知作戰，一群垃圾';
 
 const realFetch = globalThis.fetch;
 
@@ -104,6 +117,36 @@ describe('ingestNote', () => {
     const result = ingestNote(note({ createdAt: Number.NaN }), 'soft_daily');
     if (!result.ok) throw new Error('expected the note to be imported');
     expect(Number.isFinite(result.post.createdAt)).toBe(true);
+  });
+
+  /**
+   * The softener rewrites Chinese sentences. It has no opinion about a
+   * photograph, so a cooled post's picture is the same picture — carried across
+   * unchanged rather than dropped for being unverifiable.
+   */
+  test('pictures survive the cooler, which never had anything to say about them', () => {
+    const result = ingestNote(note({ text: '這種事真的很爛，全部都一樣', images: [PHOTO] }), 'soft_daily');
+    if (!result.ok) throw new Error('expected the note to be imported');
+
+    expect(result.post.softenedBy).not.toBe('none');
+    expect(result.post.text).not.toBe(result.post.originalText);
+    expect(result.post.images).toEqual([PHOTO]);
+  });
+
+  test('a 暴力模式 import keeps its pictures too', () => {
+    const result = ingestNote(note({ text: HOT, images: [PHOTO] }), 'soft_daily', {
+      allowRaw: true,
+    });
+    if (!result.ok) throw new Error('expected the note to be imported raw');
+
+    expect(result.post.raw).toBe(true);
+    expect(result.post.images).toEqual([PHOTO]);
+  });
+
+  test('a post with no attachments carries an empty list, not undefined', () => {
+    const result = ingestNote(note(), 'soft_daily');
+    if (!result.ok) throw new Error('expected the note to be imported');
+    expect(result.post.images).toEqual([]);
   });
 });
 
