@@ -6,6 +6,7 @@ import { addFollower } from '../src/storage/fediverse';
 import { countReporters, putReport } from '../src/storage/moderation';
 import { createPostId } from '../src/storage/posts';
 import { putPost, type StoredPost } from '../src/storage/posts';
+import { registerPushDevice } from '../src/storage/push';
 import { readReactions, setReaction } from '../src/storage/reactions';
 import { listTopicPosts } from '../src/storage/topics';
 import { createUser, getUser } from '../src/storage/users';
@@ -151,6 +152,25 @@ describe('deleteAccount', () => {
 
     expect(summary.followers).toBe(1);
     expect((await allKeys()).filter((key) => key.startsWith('fediverse/'))).toEqual([]);
+  });
+
+  test('removes their push device tokens, so no wake is ever sent for them again', async () => {
+    await createUser(store, NOW, 'u_gone');
+    await createUser(store, NOW, 'u_stays');
+    for (const [token, userId] of [
+      ['ExponentPushToken[gone-phone]', 'u_gone'],
+      ['ExponentPushToken[gone-ipad]', 'u_gone'],
+      ['ExponentPushToken[their-phone]', 'u_stays'],
+    ] as const) {
+      await registerPushDevice(store, { token, userId, wakeEnabled: true, generation: 'g', now: NOW });
+    }
+
+    await deleteAccount(store, 'u_gone');
+
+    const { results } = await store.db
+      .prepare('SELECT token, user_id FROM push_devices')
+      .all<{ token: string; user_id: string }>();
+    expect(results).toEqual([{ token: 'ExponentPushToken[their-phone]', user_id: 'u_stays' }]);
   });
 
   test('leaves everybody else completely alone', async () => {

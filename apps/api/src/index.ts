@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { AppBindings, Env } from './env';
 import { runIngest } from './fediverse/bootstrap';
+import { runWakes } from './push/wake';
 import { evictColdBodies } from './storage/posts';
 import { storeFor } from './storage/store';
 import { ApiError, errorBody } from './http';
@@ -15,6 +16,7 @@ import { linkRoutes } from './routes/links';
 import { moderationRoutes } from './routes/moderation';
 import { operatorRoutes } from './routes/operator';
 import { postRoutes } from './routes/posts';
+import { pushRoutes } from './routes/push';
 import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
 import { softenRoutes } from './routes/soften';
@@ -54,6 +56,9 @@ app.route('/v1/soften', softenRoutes);
 // authenticated, and the whole group 404s without RevenueCat configured — see
 // routes/subscription.ts.
 app.route('/v1/subscription', subscriptionRoutes);
+// 資訊提醒: device tokens for content-free OS wakes. Signed-in only, and the
+// whole group 404s without PUSH_WAKE_ENABLED — see routes/push.ts.
+app.route('/v1/push', pushRoutes);
 
 // Server-to-server. Mounted at the root because WebFinger's path is fixed by
 // spec, and authenticated by HTTP Signature rather than by session token.
@@ -77,8 +82,7 @@ export default {
   fetch: app.fetch,
 
   /**
-   * Cron. Two jobs, and the second one has to run even when the first does
-   * nothing.
+   * Cron. Three jobs, each independent of the others' success.
    *
    * Pulls a round of public fediverse posts so a new instance has a feed before
    * it has users, and keeps everyone's subscriptions filled after that. No-op
@@ -88,6 +92,9 @@ export default {
    * D1 — which has a ceiling — from growing at a rate other people's servers
    * decide. It is deliberately not chained onto the ingest: a run where every
    * source 404s is still a run where yesterday's bodies should be evicted.
+   *
+   * And, inside the two Taipei wake windows, sends each eligible signed-in
+   * device a content-free wake (push/wake.ts). No-op without PUSH_WAKE_ENABLED.
    */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
@@ -107,6 +114,21 @@ export default {
     ctx.waitUntil(
       evictColdBodies(storeFor(env), Date.now()).then((evicted) => {
         if (evicted > 0) console.log(`hot window: evicted ${evicted} post ${evicted === 1 ? 'body' : 'bodies'}`);
+      })
+    );
+
+    ctx.waitUntil(
+      runWakes(env, (input, init) => fetch(input, init), Date.now()).then((summary) => {
+        if (!summary) return;
+        const { slot, woken, disabled, failed, deferred, receipts } = summary;
+        if (woken + disabled + failed + deferred + receipts === 0) return;
+        // Deferred is logged, not swallowed: a window that ends with devices
+        // still waiting looks exactly like a quiet one otherwise.
+        console.log(
+          `push wakes${slot ? ` (${slot})` : ''}: woke ${woken}, disabled ${disabled}, failed ${failed}` +
+            (deferred ? `, deferred ${deferred}` : '') +
+            (receipts ? `, read ${receipts} receipt(s)` : '')
+        );
       })
     );
   },

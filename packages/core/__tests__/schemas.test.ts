@@ -7,7 +7,13 @@
 // silently signed out on upgrade. That already happened once.
 
 import { AccountDeletionSchema } from '../src/auth';
-import { SessionSchema } from '../src/schemas';
+import {
+  FORBIDDEN_CANDIDATE_REQUEST_FIELDS,
+  FORBIDDEN_PUSH_REQUEST_FIELDS,
+  PushDeviceRegisterInputSchema,
+  PushWakeToggleInputSchema,
+  SessionSchema,
+} from '../src/schemas';
 import { describe, expect, test } from 'bun:test';
 import * as v from 'valibot';
 
@@ -63,5 +69,33 @@ describe('AccountDeletionSchema', () => {
 
     expect(parsed.subscriptions).toBe(8);
     expect(parsed.linkedAccounts).toBe(9);
+  });
+});
+
+describe('push device inputs — §4.1 and §15.3', () => {
+  const token = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]';
+
+  test('a bare token registers, and registering is the opt-in', () => {
+    expect(v.parse(PushDeviceRegisterInputSchema, { token })).toEqual({ token, wakeEnabled: true });
+    expect(v.safeParse(PushDeviceRegisterInputSchema, { token: 'ExpoPushToken[abc]' }).success).toBe(true);
+  });
+
+  test('covers everything the candidate API refuses', () => {
+    for (const field of FORBIDDEN_CANDIDATE_REQUEST_FIELDS) {
+      expect(FORBIDDEN_PUSH_REQUEST_FIELDS).toContain(field);
+    }
+  });
+
+  test.each(FORBIDDEN_PUSH_REQUEST_FIELDS.map((field) => [field]))('rejects `%s`', (field) => {
+    expect(v.safeParse(PushDeviceRegisterInputSchema, { token, [field]: 'x' }).success).toBe(false);
+    expect(
+      v.safeParse(PushWakeToggleInputSchema, { token, enabled: true, [field]: 'x' }).success
+    ).toBe(false);
+  });
+
+  test('rejects anything that is not an Expo push token', () => {
+    for (const bad of ['', 'apns-token', 'ExponentPushToken[]', 'ExponentPushToken[a b]']) {
+      expect(v.safeParse(PushDeviceRegisterInputSchema, { token: bad }).success).toBe(false);
+    }
   });
 });

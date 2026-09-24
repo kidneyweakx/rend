@@ -351,6 +351,7 @@ bun run ios
 | 訂閱畫面晚上變很空 | 那是宵夜模式，`SourcePostsResponse.mode` 會是 `night_snack` |
 | 連結帳號的路由 404 | `MASTODON_LINK_REDIRECT_URI` 沒設 |
 | `/v1/subscription` 全部 404 | `REVENUECAT_SECRET_KEY` 和 `REVENUECAT_WEBHOOK_SECRET` 要**兩個都設** |
+| `/v1/push` 全部 404／手機從沒被喚醒 | `PUSH_WAKE_ENABLED` 要是字面上的 `true`。有設的話：只在台北 12 點、19 點那兩個小時送；帳號要至少追蹤一個來源；`push_devices.disabled_at` 有值就是 Expo 說過 `DeviceNotRegistered` |
 | 「用 AI 再軟一次」按鈕沒出現 | `POST /v1/soften` 回應沒有 `quota` = 這個 instance 沒設 Gemini（三個變數少一個）。那是「沒有這個功能」，不是 bug |
 | TestFlight 買了訂閱卻沒權益 | 那是 SANDBOX。production 本來就不開；staging 才設 `REVENUECAT_ALLOW_SANDBOX=true` |
 | 按了 AI 發出去卻是規則版 | `softenToken` 沒驗過：超過 15 分鐘、草稿改過一個字、或別的帳號的 token。發文照樣成功，`softenedBy` 誠實寫 `rules` |
@@ -602,3 +603,17 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 - **Webhook 會亂序。** upsert 只在事件時間戳不比現有的舊時才覆寫。
 - **Webhook 不是唯一真相。** `POST /v1/subscription/refresh`（還原購買）直接打 REST。問不到回 502，**不要**當成「沒有訂閱」把人取消掉。REST 說某筆交易屬於這個帳號時，其他還握著它的帳號那列會被刪掉 —— 那是一個掉了 webhook 的 TRANSFER。
 - **沒設 `REVENUECAT_SECRET_KEY` + `REVENUECAT_WEBHOOK_SECRET` 就整組 404**，而且沒有人有權益，即使 D1 裡還留著列。
+
+## 資訊提醒的 OS wake（`routes/push.ts`、`push/`、`storage/push.ts`）
+
+client-owned feed spec §15.3 的伺服器那一半。**伺服器只負責「戳一下」，不負責「提醒什麼」。**
+
+- **`push_devices` 只存 token、userId、wake 開關、generation、時間戳和 wake 記帳**（`last_wake_slot`、`receipt_id`）。沒有杯名、加料、關鍵字，也**沒有 quiet hours 或任何作息** —— 那些只在手機上。要在這張表加一欄描述興趣或作息，是在改 spec，不是改 schema。
+- **Wake 是 content-free 的。** payload 整包就是 `{ to, data: { kind: 'wake', generation }, _contentAvailable: true, priority: 'normal' }`，沒有 title／body。要不要跳通知是手機同步完自己決定。`push-wake.test.ts` 釘死整個形狀 —— 多一個 key 就紅。
+- **每裝置每天最多兩次**：台北 12:00–12:59、19:00–19:59 兩個固定窗，每窗一次。**先 claim 再送**（`last_wake_slot < ?` 的 `UPDATE … RETURNING`），送失敗也算用掉那一窗 —— 丟一窗是 best effort，第三次 wake 是 spec 禁止的 polling 成本。沒送到的由下次前景同步補 Info Inbox（A14），不補一則假提醒。
+- **資格是明確的帳號狀態**：wake 開著、token 沒被停用、至少一個聯邦訂閱。訪客沒有 OS alert。
+- **一個 token 一列。** 換帳號註冊同一個 token 是「搬過去」並換新 generation，手機收到舊 generation 的 wake 直接丟掉。同帳號重註冊是 idempotent，generation 不變。wake 記帳跟著裝置走，換帳號不會讓同一窗被戳兩次。
+- **輸入是 `strictObject`**，`FORBIDDEN_PUSH_REQUEST_FIELDS` = candidate 那份 §4.1 清單 ＋ quiet hours／時區／關鍵字／userId。
+- **`DeviceNotRegistered`**（ticket 或 15 分鐘後的 receipt）→ 設 `disabled_at`，不再送；手機重新註冊才復活。
+- **刪帳號時最先刪 `push_devices`**，在任何可能失敗的步驟之前。
+- **`PUSH_WAKE_ENABLED` 不是 `true` 就整組 404、cron 一個 request 都不發**，跟 federation、passkey、訂閱同一套。`EXPO_PUSH_ACCESS_TOKEN` 只在 Expo 專案開了 enhanced push security 時需要。

@@ -33,6 +33,8 @@ export interface Env {
   AI_SOFTEN_RATE_LIMITER?: RateLimit;
   /** 還原購買 — each call is a request to RevenueCat's REST API on our key. */
   SUBSCRIPTION_RATE_LIMITER?: RateLimit;
+  /** 資訊提醒 device registration — register, wake switch, unregister. */
+  PUSH_RATE_LIMITER?: RateLimit;
 
   /** HMAC key for anonymous session tokens. `wrangler secret put SESSION_SECRET`. */
   SESSION_SECRET: string;
@@ -189,6 +191,27 @@ export interface Env {
    * honouring one there is giving the paid feature away (invariant B6).
    */
   REVENUECAT_ALLOW_SANDBOX?: string;
+
+  /**
+   * `true` turns on best-effort OS wakes for 資訊提醒 (client-owned feed spec
+   * §15.3): the `/v1/push` device routes, and a cron step that sends a
+   * content-free wake through the Expo push service at most twice a Taipei day
+   * per device.
+   *
+   * Anything else ⇒ every `/v1/push` route 404s and the cron step does nothing,
+   * same as federation, passkeys and subscriptions. An explicit flag rather than
+   * "on when the access token is set", because the access token is optional —
+   * Expo only requires it once enhanced push security is switched on for the
+   * project.
+   */
+  PUSH_WAKE_ENABLED?: string;
+
+  /**
+   * Expo push access token, sent as `Authorization: Bearer …` on every push and
+   * receipt request. Required only if the Expo project has enhanced push
+   * security on; harmless otherwise. `wrangler secret put EXPO_PUSH_ACCESS_TOKEN`.
+   */
+  EXPO_PUSH_ACCESS_TOKEN?: string;
 }
 
 export interface AppBindings {

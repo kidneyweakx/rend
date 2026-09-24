@@ -16,6 +16,7 @@ type RateLimitBinding = keyof Pick<
   | 'SOURCES_RATE_LIMITER'
   | 'AI_SOFTEN_RATE_LIMITER'
   | 'SUBSCRIPTION_RATE_LIMITER'
+  | 'PUSH_RATE_LIMITER'
 >;
 type KeyFor = (c: Context<AppBindings>) => string | null;
 
@@ -103,6 +104,12 @@ export const limitSourceProbes = withAuthenticatedLimit('SOURCES_RATE_LIMITER');
  * that key's rate limit is shared by every account on the instance.
  */
 export const limitSubscriptionRefresh = withAuthenticatedLimit('SUBSCRIPTION_RATE_LIMITER');
+
+/**
+ * 資訊提醒 device registration. Cheap writes, but each registered token is a
+ * device the wake cron will send to, so registering in a loop is not free.
+ */
+export const limitPushWrites = withAuthenticatedLimit('PUSH_RATE_LIMITER');
 
 /**
  * 「用 AI 再軟一次」, for a request that is actually going to try the model.

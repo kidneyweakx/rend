@@ -1008,6 +1008,106 @@ export const SoftenResponseSchema = v.object({
   quota: v.optional(AiQuotaSchema),
 });
 
+/* ── 資訊提醒: best-effort OS wake（client-owned feed spec §15.3）─────────────── */
+//
+// The server's part is a token and a nudge. It never learns *why* a device
+// wants waking — which cup, which topping, which keywords — nor *when* the
+// person is asleep: quiet hours live only on the device. The push itself is
+// content-free (`PushWakeData`), and the device decides locally, after one
+// bounded candidate sync, whether anything is worth a notification.
+//
+// Same asymmetry as the candidate section: requests are `strictObject`, so a
+// field that must never travel bounces instead of being silently dropped.
+
+/** Most wakes one device receives per Taipei day. §15.3: 每裝置最多兩次 wake windows／日. */
+export const PUSH_WAKES_PER_DAY_MAX = 2;
+
+/** Most push devices one account keeps. Registering past it evicts the stalest. */
+export const PUSH_DEVICES_PER_ACCOUNT_MAX = 10;
+
+/**
+ * An Expo push token — `ExponentPushToken[…]` (or the newer `ExpoPushToken[…]`).
+ * The Expo push service is the only transport, so nothing else is a token here.
+ */
+export const ExpoPushTokenSchema = v.pipe(
+  v.string(),
+  v.maxLength(256),
+  v.regex(/^Expo(?:nent)?PushToken\[[^[\]\s]{1,200}\]$/, 'Not an Expo push token')
+);
+
+/**
+ * The §4.1 roll call for the push routes: everything the candidate API refuses,
+ * plus the schedule and interest fields a notification feature is tempted to
+ * collect. `strictObject` rejects these and every other unknown key; the list is
+ * here so a test can prove each named one bounces.
+ */
+export const FORBIDDEN_PUSH_REQUEST_FIELDS = [
+  ...FORBIDDEN_CANDIDATE_REQUEST_FIELDS,
+  // Quiet hours and routine stay on the device (§15.3).
+  'quietHours',
+  'quietStart',
+  'quietEnd',
+  'schedule',
+  'timezone',
+  'timeZone',
+  'utcOffset',
+  'wakeAt',
+  'wakeWindows',
+  // What the alert would be about.
+  'keywords',
+  'topics',
+  'infoSubscriptions',
+  'title',
+  'body',
+  // Who is asking comes from the session, never the body.
+  'userId',
+] as const;
+
+/** `PUT /v1/push/device` — register this device, or refresh its registration. */
+export const PushDeviceRegisterInputSchema = v.strictObject({
+  token: ExpoPushTokenSchema,
+  /** Registering is the opt-in, so it defaults on. */
+  wakeEnabled: v.optional(v.boolean(), true),
+});
+
+/** `PUT /v1/push/device/wake` — the switch, without re-registering. */
+export const PushWakeToggleInputSchema = v.strictObject({
+  token: ExpoPushTokenSchema,
+  enabled: v.boolean(),
+});
+
+/** `POST /v1/push/device/unregister` — logout, account switch. */
+export const PushDeviceUnregisterInputSchema = v.strictObject({
+  token: ExpoPushTokenSchema,
+});
+
+/** Answer to register and to the wake switch. */
+export const PushDeviceResponseSchema = v.object({
+  /**
+   * Echoed in every wake this registration receives. Keep it with the local
+   * profile; a wake carrying any other generation is from a previous owner of
+   * this token (logout, account switch) and must be dropped unsynced.
+   */
+  generation: v.string(),
+  wakeEnabled: v.boolean(),
+});
+
+export const PushUnregisterResponseSchema = v.object({
+  /** False when this account had no such registration — unregister is idempotent. */
+  removed: v.boolean(),
+});
+
+/**
+ * The entire `data` of a wake push. Nothing else rides along: no title, no body,
+ * no cup, no post. `v.object` rather than strict because Expo may add its own
+ * bookkeeping keys on delivery; what the server sends is pinned by the API
+ * tests, not by the client's parser.
+ */
+export const PushWakeDataSchema = v.object({
+  kind: v.literal('wake'),
+  generation: v.string(),
+});
+
 export const ErrorResponseSchema = v.object({
   error: v.object({
     code: v.string(),
@@ -1062,4 +1162,10 @@ export type AiQuota = v.InferOutput<typeof AiQuotaSchema>;
 export type SubscriptionState = v.InferOutput<typeof SubscriptionStateSchema>;
 export type SubscriptionRefreshResponse = v.InferOutput<typeof SubscriptionRefreshResponseSchema>;
 export type SoftenResponse = v.InferOutput<typeof SoftenResponseSchema>;
+export type PushDeviceRegisterInput = v.InferOutput<typeof PushDeviceRegisterInputSchema>;
+export type PushWakeToggleInput = v.InferOutput<typeof PushWakeToggleInputSchema>;
+export type PushDeviceUnregisterInput = v.InferOutput<typeof PushDeviceUnregisterInputSchema>;
+export type PushDeviceResponse = v.InferOutput<typeof PushDeviceResponseSchema>;
+export type PushUnregisterResponse = v.InferOutput<typeof PushUnregisterResponseSchema>;
+export type PushWakeData = v.InferOutput<typeof PushWakeDataSchema>;
 export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;

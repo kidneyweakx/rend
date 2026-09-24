@@ -97,3 +97,16 @@ DEV_AUTH_SECRET=local-dev-only
 # REVENUECAT_SECRET_KEY=
 # REVENUECAT_WEBHOOK_SECRET=local-revenuecat-webhook
 # REVENUECAT_ALLOW_SANDBOX=true
+
+# Optional — 資訊提醒 best-effort OS wakes (client-owned feed spec §15.3).
+# `true` enables the /v1/push device routes and the wake cron step; unset and
+# /v1/push 404s and the cron sends nothing. A wake is a content-free, data-only
+# Expo push ({ kind: 'wake', generation } — no title, no body), sent in two
+# Taipei-time windows (12:00–12:59 and 19:00–19:59), at most once per window per
+# signed-in device that follows at least one source. Try it locally with
+#   curl "localhost:8787/__scheduled?cron=*/15+*+*+*+*"
+# inside a window (`bun run dev` passes --test-scheduled).
+#   EXPO_PUSH_ACCESS_TOKEN  Only needed if the Expo project has enhanced push
+#                           security on.
+# PUSH_WAKE_ENABLED=true
+# EXPO_PUSH_ACCESS_TOKEN=

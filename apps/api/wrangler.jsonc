@@ -127,6 +127,14 @@
       "name": "SUBSCRIPTION_RATE_LIMITER",
       "namespace_id": "736309",
       "simple": { "limit": 4, "period": 60 }
+    },
+    // 資訊提醒 device registration: register, wake switch, unregister. A
+    // device calls these on sign-in, on a settings toggle and on logout — a
+    // handful a minute is already generous.
+    {
+      "name": "PUSH_RATE_LIMITER",
+      "namespace_id": "736310",
+      "simple": { "limit": 10, "period": 60 }
     }
   ],
 
@@ -135,6 +143,10 @@
   // subscribed to. Does nothing when both are empty. Note this does *not* depend
   // on FEDIVERSE_DOMAIN: reading public posts needs no actor identity, so the
   // feed can fill before this instance federates out.
+  //
+  // The same tick sends 資訊提醒 wakes during the two Taipei windows
+  // (12:00–12:59, 19:00–19:59) when PUSH_WAKE_ENABLED is on — four runs per
+  // window, one wake per device per window.
   "triggers": {
     "crons": ["*/15 * * * *"]
   },
@@ -247,7 +259,21 @@
     // REVENUECAT_ALLOW_SANDBOX is deliberately absent here. Unset means sandbox
     // (TestFlight) purchases grant nothing, which is the only correct value in
     // production — a sandbox receipt costs nothing to get.
-    "REVENUECAT_ENTITLEMENT": "water_bill"
+    "REVENUECAT_ENTITLEMENT": "water_bill",
+
+    // 資訊提醒: best-effort OS wakes (client-owned feed spec §15.3). `true`
+    // turns on the /v1/push device routes and the wake cron step; anything
+    // else and /v1/push 404s and the cron sends nothing.
+    //
+    // A wake is a content-free, data-only Expo push — `{ kind: 'wake',
+    // generation }`, no title, no body — at most twice a Taipei day per
+    // signed-in device that follows at least one source. The device decides
+    // locally whether its sync is worth a notification; the server never
+    // learns cups, toppings, keywords or quiet hours.
+    //
+    // Empty until the app ships the Phase 7 client: registering tokens nobody
+    // listens for would just be waking phones for nothing.
+    "PUSH_WAKE_ENABLED": ""
   }
 
   // Secrets — never in this file:
@@ -263,6 +289,9 @@
   //                                                   secret is the exact
   //                                                   Authorization header value
   //                                                   set in RevenueCat)
+  //   wrangler secret put EXPO_PUSH_ACCESS_TOKEN     (optional, only if the Expo
+  //                                                   project has enhanced push
+  //                                                   security on)
   // and set AI_GATEWAY_BASE_URL to your Cloudflare AI Gateway google-ai-studio
   // endpoint, e.g.
   //   https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio

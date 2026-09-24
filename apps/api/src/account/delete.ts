@@ -17,6 +17,7 @@
 //   D1 reports                   reports by them and on their posts
 //   D1 followers/subscriptions  federation relationships
 //   D1 linked_accounts/states    third-party credentials and pending OAuth
+//   D1 push_devices              資訊提醒 device tokens, deleted FIRST
 //   auth/passkeys/<id>           every credential
 //   auth/apple/<sub>
 //   auth/users/<userId>/creds/*
@@ -42,6 +43,7 @@ import { deleteUser } from '../storage/users';
 import { countAuthorTopicLinks } from '../storage/topics';
 import { forgetLinks } from '../storage/links';
 import { forgetSubscriptions } from '../storage/sources';
+import { forgetPushDevices } from '../storage/push';
 
 export interface DeletionSummary {
   /** Kept for older clients; successful D1-backed deletion is always complete. */
@@ -68,6 +70,12 @@ async function deleteAll(bucket: R2Bucket, keys: readonly string[]): Promise<voi
 
 export async function deleteAccount(store: Store, userId: string): Promise<DeletionSummary> {
   const bucket = store.bucket;
+
+  // First, before anything slower can fail: a device token is the one thing
+  // here that makes xrend *send* something on the account's behalf, and the
+  // wake cron must not keep nudging a phone for an account that asked to be
+  // gone while the rest of this run is still in progress (spec §15.3).
+  await forgetPushDevices(store, userId);
 
   // Authorship is an indexed column now, so finding somebody's posts is one
   // query rather than a page-bounded scan of every object under `posts/` — and
