@@ -145,6 +145,41 @@ describe('signRequest → verifySignature', () => {
     const signed = await signRequest(INBOX, body, KEY_ID, privateKeyPem);
     signed.headers.signature = signed.headers.signature!.replace(
       'algorithm="rsa-sha256"',
+      'algorithm="ed25519"'
+    );
+
+    expect(await verifySignature(inboxRequest(signed), body)).toBeNull();
+  });
+
+  test('hs2019 over an RSA key verifies as the rsa-sha256 signature it is', async () => {
+    const { publicKeyPem, privateKeyPem } = await makeKeyPair();
+    stubActor(publicKeyPem);
+
+    const body = '{}';
+    const signed = await signRequest(INBOX, body, KEY_ID, privateKeyPem);
+    signed.headers.signature = signed.headers.signature!.replace(
+      'algorithm="rsa-sha256"',
+      'algorithm="hs2019"'
+    );
+
+    expect((await verifySignature(inboxRequest(signed), body))?.actorId).toBe(ACTOR_ID);
+  });
+
+  test('hs2019 is refused when the actor key is not RSA', async () => {
+    const { privateKeyPem } = await makeKeyPair();
+    const ed = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const der = new Uint8Array((await crypto.subtle.exportKey('spki', ed.publicKey)) as ArrayBuffer);
+    let binary = '';
+    for (const byte of der) binary += String.fromCharCode(byte);
+    stubActor(`-----BEGIN PUBLIC KEY-----\n${btoa(binary)}\n-----END PUBLIC KEY-----\n`);
+
+    const body = '{}';
+    const signed = await signRequest(INBOX, body, KEY_ID, privateKeyPem);
+    signed.headers.signature = signed.headers.signature!.replace(
+      'algorithm="rsa-sha256"',
       'algorithm="hs2019"'
     );
 

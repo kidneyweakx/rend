@@ -38,7 +38,7 @@ import {
   allowedCategoriesAt,
   isPostCategory,
 } from '@repo/core';
-import { newPostId, postKey } from './keys';
+import { newPostId, postIdRange, postKey } from './keys';
 import {
   REACTION_AGGREGATE,
   REACTION_JOIN,
@@ -494,6 +494,184 @@ export async function deletePost(store: Store, post: StoredPost, now = Date.now(
 const TOMBSTONE_SQL = `INSERT INTO post_deletions (post_id, deleted_at) VALUES (?, ?)
    ON CONFLICT(post_id) DO UPDATE SET deleted_at = excluded.deleted_at`;
 
+/**
+ * Rewrite an imported post's content after its author edited it upstream.
+ *
+ * Only for federated posts, and only the fields the author's words decide:
+ * text, original, heat, cooler engine, raw, topics, pictures and the remote
+ * origin. Identity (`id`, `author_id`, `created_at`), provenance and moderation
+ * state are the row's and are not touched — in particular `hidden_at`, which a
+ * report may have set between our read and this write, stays whatever it is.
+ *
+ * Body first, then index, as {@link putPost}: a run that dies between the two
+ * leaves the archive ahead of the row, which the next reconciliation notices
+ * (it compares against the row) and finishes.
+ *
+ * A row whose body window already expired stays expired: `text` is only
+ * written where the row still caches one, so an edit cannot quietly pull an old
+ * post back into the hot window the eviction sweep measured.
+ *
+ * The update is also recorded as an invalidation, in the tombstone table the
+ * candidate supply already reads. A device holding the old wording in its
+ * reservoir drops it on its next sync instead of showing, for up to a week,
+ * words the author has since taken back. That costs the post on those devices;
+ * showing a retracted sentence is the worse of the two (rule 8).
+ */
+export async function replaceRemoteContent(
+  store: Store,
+  post: StoredPost,
+  now = Date.now()
+): Promise<void> {
+  await store.bucket.put(postKey(post.id), JSON.stringify(post), {
+    httpMetadata: { contentType: 'application/json' },
+  });
+
+  const uniqueTopics = [...new Set(post.topics ?? [])];
+  await store.db.batch([
+    store.db
+      .prepare(
+        `UPDATE posts SET
+           heat = ?2, heat_json = ?3, softened_by = ?4, raw = ?5,
+           remote_json = ?6, topics_json = ?7, images_json = ?8,
+           text = CASE WHEN text IS NULL THEN NULL ELSE ?9 END,
+           original_text = CASE WHEN text IS NULL THEN NULL ELSE ?10 END
+         WHERE id = ?1 AND remote_json IS NOT NULL`
+      )
+      .bind(
+        post.id,
+        post.heat.score,
+        JSON.stringify(post.heat),
+        post.softenedBy,
+        post.raw ? 1 : 0,
+        post.remote ? JSON.stringify(post.remote) : null,
+        JSON.stringify(post.topics ?? []),
+        post.images?.length ? JSON.stringify(post.images) : null,
+        post.text,
+        post.originalText
+      ),
+    store.db.prepare('DELETE FROM post_topics WHERE post_id = ?').bind(post.id),
+    ...uniqueTopics.map((topic) =>
+      store.db
+        .prepare(
+          `INSERT INTO post_topics (post_id, topic)
+           SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM posts WHERE id = ?1)`
+        )
+        .bind(post.id, topic)
+    ),
+    store.db.prepare(TOMBSTONE_SQL).bind(post.id, now),
+  ]);
+}
+
+/**
+ * Forget that one source carried this post, without deleting the post.
+ *
+ * For a tag source that no longer lists it: the author may simply have edited
+ * the tag away, and the post is still somebody else's real, public writing that
+ * other sources carry.
+ */
+export async function dissociatePostSource(
+  store: Store,
+  postId: string,
+  sourceId: string
+): Promise<void> {
+  await store.db
+    .prepare('DELETE FROM post_sources WHERE post_id = ? AND source_id = ?')
+    .bind(postId, sourceId)
+    .run();
+}
+
+export interface SourceWindowPost {
+  post: StoredPost;
+  /**
+   * How many *other* sources that are still polled — registered, or one of the
+   * operator's (`operatorSourceIds`, which live in env rather than the table) —
+   * also carry this post. Zero means this source is the only thing that will
+   * ever look at it again.
+   */
+  otherPolledSources: number;
+}
+
+/**
+ * Upper bound on posts reconciled per source read. A read covers at most a few
+ * dozen upstream entries, so the window cannot honestly hold more imports than
+ * this; the bound is here so a pathological window can never turn one cron
+ * round into an unbounded scan.
+ */
+export const RECONCILE_MAX = 200;
+
+/**
+ * Posts this source brought in whose timestamp falls inside `[oldest, newest]`.
+ *
+ * One statement, and a range scan: the time window becomes an id range on
+ * `post_sources_source (source_id, post_id)`, because post ids are inverted
+ * timestamps. `created_at` is re-checked on the row so the result is exactly
+ * the window, never a post just outside it.
+ *
+ * Bodies come back through {@link resolve}, so a post whose window expired costs
+ * one R2 read here. This runs in the cron, not on the feed path, and a fresh
+ * read's window is the newest few dozen posts — evicted ones are rare in it.
+ */
+export async function listSourcePostsInWindow(
+  store: Store,
+  sourceId: string,
+  window: { oldest: number; newest: number },
+  operatorSourceIds: readonly string[]
+): Promise<SourceWindowPost[]> {
+  const { from, to } = postIdRange(window.oldest, window.newest);
+  const { results } = await store.db
+    .prepare(
+      `SELECT ${POST_COLUMNS.split(', ')
+        .map((column) => `p.${column}`)
+        .join(', ')},
+         (SELECT COUNT(*) FROM post_sources other
+          WHERE other.post_id = p.id AND other.source_id != ?1
+            AND (other.source_id IN (SELECT id FROM sources)
+                 OR other.source_id IN (SELECT value FROM json_each(?6)))
+         ) AS other_polled
+       FROM post_sources ps
+       JOIN posts p ON p.id = ps.post_id
+       WHERE ps.source_id = ?1
+         AND ps.post_id >= ?2 AND ps.post_id < ?3
+         AND p.created_at >= ?4 AND p.created_at <= ?5
+         AND p.remote_json IS NOT NULL
+       ORDER BY ps.post_id
+       LIMIT ?7`
+    )
+    .bind(
+      sourceId,
+      from,
+      to,
+      window.oldest,
+      window.newest,
+      JSON.stringify(operatorSourceIds),
+      RECONCILE_MAX
+    )
+    .all<PostRow & { other_polled: number }>();
+
+  const resolved = await Promise.all(
+    results.map(async (row) => {
+      const post = await resolve(store, row);
+      return post ? { post, otherPolledSources: row.other_polled } : null;
+    })
+  );
+  return resolved.filter((entry): entry is SourceWindowPost => entry !== null);
+}
+
+/** Every imported post by one remote author: what an actor `Delete` removes. */
+export async function listRemoteAuthorPosts(
+  store: Store,
+  authorId: string
+): Promise<{ id: string; objectId: string; url: string | null }[]> {
+  const { results } = await store.db
+    .prepare('SELECT id, remote_json FROM posts WHERE author_id = ? AND remote_json IS NOT NULL')
+    .bind(authorId)
+    .all<{ id: string; remote_json: string }>();
+  return results.flatMap((row) => {
+    const remote = parseJson<RemoteOrigin | null>(row.remote_json, null);
+    return remote ? [{ id: row.id, objectId: remote.objectId, url: remote.url ?? null }] : [];
+  });
+}
+
 export function createPostId(createdAt: number): string {
   return newPostId(createdAt);
 }
@@ -642,6 +820,59 @@ export async function listAuthorPosts(
   return {
     postIds,
     nextCursor: postIds.length === wanted ? (postIds.at(-1) ?? null) : null,
+  };
+}
+
+/** One page of an actor outbox. */
+export interface OutboxWindow {
+  posts: StoredPost[];
+  /** Feed back as `cursor` for the next page; `null` when there is none. */
+  nextCursor: string | null;
+  /** Everything the outbox can list, across all pages. */
+  total: number;
+}
+
+/**
+ * An account's federated outbox: what other servers may page through.
+ *
+ * Exactly the posts xrend would federate today — the account's own, not hidden
+ * pending review, not uncooled, not imported — and only while their body is
+ * still in D1's hot window. That last condition is what keeps this route at
+ * zero R2 reads; it also means `total` counts only what the pages can actually
+ * return, so the collection never advertises items nobody can reach (rule 8).
+ * Older posts were federated when they were written and live on in followers'
+ * servers; the archive is not re-served from here.
+ */
+export async function listOutboxPosts(
+  store: Store,
+  userId: string,
+  wanted: number,
+  cursor?: string
+): Promise<OutboxWindow> {
+  const where = `author_id = ?1 AND hidden_at IS NULL AND raw = 0
+         AND remote_json IS NULL AND text IS NOT NULL`;
+  const [page, count] = await Promise.all([
+    store.db
+      .prepare(
+        `SELECT ${POST_COLUMNS} FROM posts
+         WHERE ${where} AND (?2 IS NULL OR id > ?2)
+         ORDER BY id
+         LIMIT ?3`
+      )
+      .bind(userId, cursor ?? null, wanted)
+      .all<PostRow>(),
+    store.db
+      .prepare(`SELECT COUNT(*) AS n FROM posts WHERE ${where}`)
+      .bind(userId)
+      .first<{ n: number }>(),
+  ]);
+  // `text IS NOT NULL` is in the WHERE, so every row carries its body and
+  // `toPost` never needs the archive.
+  const posts = page.results.map((row) => toPost(row));
+  return {
+    posts,
+    nextCursor: posts.length === wanted ? (posts.at(-1)?.id ?? null) : null,
+    total: count?.n ?? 0,
   };
 }
 

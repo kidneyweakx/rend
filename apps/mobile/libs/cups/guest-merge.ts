@@ -32,6 +32,14 @@ import {
   writeCupsSync,
 } from "./store";
 import type { DefaultCupOptions, SyncKeyValueStore } from "./store";
+import {
+  clearDeviceSourcesSync,
+  deviceSourcesKey,
+  readDeviceSourcesSync,
+  writeDeviceSourcesSync,
+  type DeviceSource,
+} from "../fediverse/device-sources";
+import { formatSource } from "@repo/core";
 
 const AvoidRulesSchema = v.array(AvoidRuleSchema);
 
@@ -40,11 +48,19 @@ type MergeSourceField = "cups" | "avoidRules";
 interface MergeProfileKeys {
   cups: string;
   avoidRules: string;
+  /**
+   * The fediverse sources this phone reads (`libs/fediverse`). User-declared,
+   * like cups: a guest who followed people before signing up keeps following
+   * them. Only the list moves — its run state and imports are the reservoir's,
+   * which §6.1.1 never moves.
+   */
+  deviceSources: string;
 }
 
 interface SourceSnapshot {
   cups: string | null;
   avoidRules: string | null;
+  deviceSources: string | null;
 }
 
 interface ReadyGuestMergePlan {
@@ -53,7 +69,10 @@ interface ReadyGuestMergePlan {
   targetProfileKey: string;
   cups: CupsState;
   avoids: AvoidRule[];
+  deviceSources: DeviceSource[];
   cupNames: string[];
+  /** `#貓 · klog.tw`, `@hi176@matters.town` — named in the prompt, like the cups. */
+  sourceLabels: string[];
   /** Internal confirmation guard; the UI only needs the fields above. */
   sourceSnapshot: SourceSnapshot;
 }
@@ -92,6 +111,7 @@ export type GuestMergeResult =
       moved: {
         cupCount: number;
         avoidRuleCount: number;
+        deviceSourceCount: number;
       };
     }
   | {
@@ -185,12 +205,18 @@ export function planGuestMerge(
     };
   }
 
+  // Read through the validating reader: a malformed list reads as empty
+  // rather than blocking the whole merge on the least important part of it.
+  const deviceSources = readDeviceSourcesSync(store, sourceProfileKey);
+
   return {
     kind: "ready",
     sourceProfileKey,
     targetProfileKey,
     cups,
     avoids,
+    deviceSources,
+    sourceLabels: deviceSources.map((entry) => formatSource(entry.source)),
     cupNames: [...cups.cups]
       .sort((a, b) => a.order - b.order)
       .map((cup) => cup.name),
@@ -235,7 +261,7 @@ export function executeGuestMerge(
     };
   }
 
-  // Only these two records move. In particular, no viewport key or SQLite
+  // Only these three records move. In particular, no viewport key or SQLite
   // profile state is enumerated, copied, or deleted here — info subscriptions
   // follow in `mergeGuestInfoSubscriptions()`, and nothing else moves at all.
   writeCupsSync(store, plan.targetProfileKey, plan.cups);
@@ -243,8 +269,13 @@ export function executeGuestMerge(
     writeAvoidRulesSync(store, plan.targetProfileKey, plan.avoids);
   }
 
+  if (plan.deviceSources.length > 0) {
+    writeDeviceSourcesSync(store, plan.targetProfileKey, plan.deviceSources);
+  }
+
   clearCupsSync(store, plan.sourceProfileKey);
   clearAvoidRulesSync(store, plan.sourceProfileKey);
+  clearDeviceSourcesSync(store, plan.sourceProfileKey);
 
   return {
     kind: "merged",
@@ -253,6 +284,7 @@ export function executeGuestMerge(
     moved: {
       cupCount: plan.cups.cups.length,
       avoidRuleCount: plan.avoids.length,
+      deviceSourceCount: plan.deviceSources.length,
     },
   };
 }
@@ -286,6 +318,7 @@ function profileKeys(profileKey: string): MergeProfileKeys {
   return {
     cups: cupsStateKey(profileKey),
     avoidRules: avoidRulesKey(profileKey),
+    deviceSources: deviceSourcesKey(profileKey),
   };
 }
 
@@ -296,6 +329,7 @@ function readSnapshot(
   return {
     cups: readRaw(store, keys.cups),
     avoidRules: readRaw(store, keys.avoidRules),
+    deviceSources: readRaw(store, keys.deviceSources),
   };
 }
 
@@ -316,7 +350,11 @@ function parseJson<TSchema extends v.GenericSchema>(
 }
 
 function sameSnapshot(a: SourceSnapshot, b: SourceSnapshot): boolean {
-  return a.cups === b.cups && a.avoidRules === b.avoidRules;
+  return (
+    a.cups === b.cups &&
+    a.avoidRules === b.avoidRules &&
+    a.deviceSources === b.deviceSources
+  );
 }
 
 function randomMergeCupId(): string {

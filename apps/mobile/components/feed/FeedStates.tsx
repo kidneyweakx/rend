@@ -115,6 +115,48 @@ export function FeedModelFallback({ reason }: { reason: string }) {
   );
 }
 
+/**
+ * §16.1: the sync failed but the phone has posts. The feed stays; this line
+ * says the posts are what the phone had, not what xrend has now.
+ */
+export function FeedStale({ onRetry }: { onRetry: () => void }) {
+  const { theme } = useTheme();
+  const t = useT();
+  return (
+    <View
+      accessibilityRole="alert"
+      style={[styles.notice, { backgroundColor: theme.background.tertiary }]}
+    >
+      <ThemedText variant="bodySmall" tone="secondary" style={styles.noticeText}>
+        {t('feed.stale')}
+      </ThemedText>
+      <ThemedButton size="sm" variant="ghost" label={t('common.retry')} onPress={onRetry} />
+    </View>
+  );
+}
+
+/**
+ * §6.2: after the one refill, fewer than a page survived this cup's filters.
+ * Said, with the way out, rather than quietly relaxing anything.
+ */
+export function FeedThin({ onAdjust }: { onAdjust: () => void }) {
+  const { theme } = useTheme();
+  const t = useT();
+  return (
+    <View style={[styles.notice, { backgroundColor: theme.background.tertiary }]}>
+      <ThemedText variant="bodySmall" tone="secondary" style={styles.noticeText}>
+        {t('feed.thin')}
+      </ThemedText>
+      <ThemedButton
+        size="sm"
+        variant="ghost"
+        label={t('feed.empty.filtered.action')}
+        onPress={onAdjust}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   list: {
     gap: Spacing.md,
@@ -146,6 +188,18 @@ const styles = StyleSheet.create({
   },
   end: {
     paddingVertical: Spacing.xl,
+  },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    paddingLeft: Spacing.sm,
+    paddingRight: Spacing.xxs,
+    borderRadius: Radius.md,
+  },
+  noticeText: {
+    flex: 1,
+    paddingVertical: Spacing.xs,
   },
   fallback: {
     gap: Spacing.xxs,

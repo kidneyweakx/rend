@@ -47,7 +47,11 @@ topicRoutes.get('/', async (c) => {
 
 /** `GET /v1/topics/:topic` — one topic's posts, ranked like the main feed. */
 topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) => {
-  const raw = decodeURIComponent(c.req.param('topic'));
+  // Hono has already percent-decoded the path parameter. Decoding it a second
+  // time turned any topic containing a literal `%` (`#100%軟`, or a stray `%`
+  // typed into the URL) into a URIError and a 500 — for a string that is at
+  // worst an unusable topic, which is a 400 `checkTopic` already knows how to say.
+  const raw = c.req.param('topic');
   const checked = checkTopic(raw);
   if (!checked.ok) throw badRequest(`Not a usable topic: ${checked.reason}`);
 

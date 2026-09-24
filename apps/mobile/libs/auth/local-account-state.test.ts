@@ -13,6 +13,7 @@ import {
 import { cupDraftKey } from "../cups/draft";
 import { ALGORITHM_TABLES } from "../algorithm/schema";
 import {
+  seedDeviceFetchRows,
   createTestDatabase,
   makeCandidate,
   makePost,
@@ -93,6 +94,7 @@ async function seedAlgorithmState(
      VALUES (?, ?, 1)`,
     [profileKey, `hash-${suffix}`],
   );
+  await seedDeviceFetchRows(db, profileKey);
 }
 
 async function countRows(

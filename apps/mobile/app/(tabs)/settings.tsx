@@ -93,7 +93,7 @@ export default function SettingsScreen() {
           icon="planet-outline"
           label={t('settings.sources')}
           description={t('settings.sources.help')}
-          onPress={() => router.push('/source/discover')}
+          onPress={() => router.push('/settings/fediverse')}
         />
       </SettingsSection>
 

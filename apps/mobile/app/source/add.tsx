@@ -1,4 +1,10 @@
-import type { PostCategory, SourceCheck, SourceProbeResponse, SourceRef } from '@repo/core';
+import type {
+  PostCategory,
+  SourceCheck,
+  SourceProbeResponse,
+  SourceRead,
+  SourceRef,
+} from '@repo/core';
 import {
   POST_CATEGORIES,
   SUGGESTED_SOURCE_TAGS,
@@ -15,7 +21,19 @@ import { Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { probeSource, subscribeToSource } from '../../libs/api/xrend';
+import {
+  DEVICE_SOURCES_MAX,
+  addDeviceSourceSync,
+  importProbeRead,
+  probeOnDevice,
+  syncDeviceSources,
+  useFetchMode,
+  type FetchMode,
+} from '../../libs/fediverse';
+import { invalidateFeed } from '../../libs/feed/use-feed';
 import { useT } from '../../libs/i18n';
+import { localProfileKey } from '../../libs/algorithm';
+import { prefs } from '../../libs/storage';
 
 type Kind = 'tag' | 'actor';
 
@@ -32,6 +50,12 @@ type Kind = 'tag' | 'actor';
  * what this screen refuses is exactly what the server would refuse — including
  * a tag hot enough to name a fight, which is rejected here for the same reason
  * a 話題 is: a tag is a whole room's name and there is no softened version.
+ *
+ * Two places a source can go (`libs/fediverse/device-sources.ts`). On this
+ * phone, the probe runs *from* this phone with the same core reader, and
+ * confirming imports from that very read — asking the same server twice in ten
+ * seconds is how a phone gets rate-limited. With xrend, the server probes and
+ * subscribes as before. A guest has only the first.
  */
 export default function AddSourceScreen() {
   const t = useT();
@@ -45,8 +69,15 @@ export default function AddSourceScreen() {
   const [tag, setTag] = useState('');
   const [actor, setActor] = useState('');
   const [category, setCategory] = useState<PostCategory>('soft_daily');
+  const [defaultWhere, , signedIn] = useFetchMode();
+  const [where, setWhere] = useState<FetchMode>(defaultWhere);
 
   const [probe, setProbe] = useState<SourceProbeResponse | null>(null);
+  // The device probe's read, kept so confirming can import from it. Not state:
+  // nothing renders from it, and a second copy in state would be one more
+  // thing to keep in step with `probe`.
+  const probeRead = useRef<{ id: string; where: FetchMode; read: SourceRead | null } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiErrorCode | null>(null);
   const inFlight = useRef<AbortController | null>(null);
@@ -63,7 +94,11 @@ export default function AddSourceScreen() {
   // Any edit invalidates the result — a probe of klog.tw says nothing about the
   // host somebody just retyped. Compared through `sourceId` from @repo/core,
   // which is the same function that built the id the server answered with.
-  const probeMatches = probe !== null && ref !== null && probe.id === sourceId(ref);
+  const probeMatches =
+    probe !== null &&
+    ref !== null &&
+    probe.id === sourceId(ref) &&
+    probeRead.current?.where === where;
 
   const runProbe = () => {
     if (!ref) return;
@@ -72,8 +107,22 @@ export default function AddSourceScreen() {
     inFlight.current = controller;
     setBusy(true);
     setError(null);
+    setNotice(null);
 
-    probeSource(ref, controller.signal)
+    const asked: FetchMode = where;
+    const request =
+      asked === 'device'
+        ? probeOnDevice(ref, category).then(({ response, read }) => {
+            probeRead.current = { id: response.id, where: asked, read };
+            return response;
+          })
+        : probeSource(ref, controller.signal).then((response) => {
+            // The server keeps its own read; there is nothing to carry over.
+            probeRead.current = { id: response.id, where: asked, read: null };
+            return response;
+          });
+
+    request
       .then((response) => {
         if (controller.signal.aborted) return;
         setProbe(response);
@@ -90,9 +139,38 @@ export default function AddSourceScreen() {
     if (!ref) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
+
+    if (where === 'device') {
+      const added = addDeviceSourceSync(prefs, localProfileKey(prefs), { source: ref, category });
+      if (!added.ok) {
+        setNotice(
+          added.reason === 'full'
+            ? t('sources.add.full', { count: DEVICE_SOURCES_MAX })
+            : t('sources.add.duplicate')
+        );
+        setBusy(false);
+        return;
+      }
+      const kept = probeRead.current;
+      const read = kept && kept.id === added.source.id && kept.where === 'device' ? kept.read : null;
+      if (!read) syncDeviceSources().catch(() => undefined);
+      // The import is a bonus on top of the list write, which already happened:
+      // if it fails, the next feed refresh reads the source anyway.
+      void (read ? importProbeRead(added.source, read) : Promise.resolve())
+        .catch(() => undefined)
+        .finally(() => {
+          invalidateFeed();
+          router.back();
+        });
+      return;
+    }
 
     subscribeToSource(ref, category)
-      .then(() => router.back())
+      .then(() => {
+        invalidateFeed();
+        router.back();
+      })
       .catch((caught: unknown) => {
         setError(caught instanceof ApiError ? caught.code : 'unknown');
         setBusy(false);
@@ -106,6 +184,33 @@ export default function AddSourceScreen() {
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + Spacing.xxl }]}>
+        {/* Only offered to someone who has an account for the server to hold
+            a subscription against. A guest's sources live on the phone. */}
+        {signedIn ? (
+          <Field label={t('sources.add.where')}>
+            <View style={styles.row}>
+              {(['device', 'server'] as const).map((option) => (
+                <View key={option} style={styles.flex}>
+                  <ThemedButton
+                    size="sm"
+                    variant={where === option ? 'primary' : 'secondary'}
+                    haptic="selection"
+                    label={t(`sources.add.where.${option}`)}
+                    onPress={() => {
+                      setWhere(option);
+                      setProbe(null);
+                    }}
+                    fullWidth
+                  />
+                </View>
+              ))}
+            </View>
+            <ThemedText variant="captionSmall" tone="tertiary">
+              {t(where === 'device' ? 'fediverse.mode.device.help' : 'fediverse.mode.server.help')}
+            </ThemedText>
+          </Field>
+        ) : null}
+
         <View style={styles.row}>
           {(['tag', 'actor'] as const).map((option) => (
             <View key={option} style={styles.flex}>
@@ -211,6 +316,12 @@ export default function AddSourceScreen() {
         {error ? (
           <ThemedText variant="bodyMedium" tone="error">
             {t(`error.${error}`)}
+          </ThemedText>
+        ) : null}
+
+        {notice ? (
+          <ThemedText variant="bodyMedium" tone="secondary">
+            {notice}
           </ThemedText>
         ) : null}
 

@@ -16,7 +16,14 @@ import { ThemedText } from '../themed';
  * away. A remote post that looked native would be passing off an edited version
  * of someone's writing as a xrend post.
  */
-function RemoteAttributionComponent({ remote }: { remote: RemoteOrigin }) {
+function RemoteAttributionComponent({
+  remote,
+  deviceFetched = false,
+}: {
+  remote: RemoteOrigin;
+  /** Fetched by this phone rather than by xrend — the strip says so. */
+  deviceFetched?: boolean;
+}) {
   const t = useT();
   const { theme } = useTheme();
 
@@ -35,7 +42,7 @@ function RemoteAttributionComponent({ remote }: { remote: RemoteOrigin }) {
       <Ionicons name="planet-outline" size={IconSize.sm} color={theme.text.tertiary} />
       <View style={styles.copy}>
         <ThemedText variant="captionSmall" tone="secondary" numberOfLines={1}>
-          {t('post.remote', { host: remote.host })}
+          {t(deviceFetched ? 'post.remote.device' : 'post.remote', { host: remote.host })}
         </ThemedText>
       </View>
       <Ionicons name="open-outline" size={IconSize.sm} color={theme.text.tertiary} />

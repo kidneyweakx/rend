@@ -7,20 +7,42 @@
 // on g0v.social is `auth_required` forever, and telling someone it was
 // unreachable would send them to check a hostname that is fine.
 
-import type { SourceProblem, SourceRef } from '@repo/core';
-import { readTagTimeline } from './mastodon';
-import { readOutbox } from './outbox';
+import type { SourceProblem } from '../schemas';
+import type { SourceRef } from '../sources';
+import { fetchText, type FediverseReadOptions } from './http';
 import type { RemoteNote } from './ingest';
+import { readAccountStatuses, readTagTimeline } from './mastodon';
+import { readOutbox } from './outbox';
+import type { CoveredWindow } from './window';
 
 export type SourceRead =
-  | { ok: true; notes: RemoteNote[]; sampled: number; skipped: Record<string, number> }
+  | {
+      ok: true;
+      notes: RemoteNote[];
+      sampled: number;
+      skipped: Record<string, number>;
+      /** See `window.ts` — the span this read can vouch for. */
+      window: CoveredWindow | null;
+    }
   | { ok: false; problem: SourceProblem };
 
-export async function readSource(ref: SourceRef): Promise<SourceRead> {
-  if (ref.kind === 'tag') return readTagTimeline(ref.host, ref.tag);
+export async function readSource(
+  ref: SourceRef,
+  options: FediverseReadOptions = {}
+): Promise<SourceRead> {
+  if (ref.kind === 'tag') return readTagTimeline(ref.host, ref.tag, options);
 
-  const read = await readOutbox(ref.host, ref.user);
-  if (!read.ok) return read;
+  const read = await readOutbox(ref.host, ref.user, options);
+  if (!read.ok) {
+    // An instance in "authorized fetch" mode refuses unsigned outbox reads but
+    // still serves the same person's public posts through its client API. That
+    // is not substituting one source for another — it is the same account's
+    // same posts through a second door — so it is tried, and if that door is
+    // shut too the original, truer answer is the one reported.
+    if (read.problem !== 'auth_required') return read;
+    const viaApi = await readAccountStatuses(ref.host, ref.user, options);
+    return viaApi.ok ? viaApi : read;
+  }
   return {
     ok: true,
     notes: read.notes,
@@ -30,6 +52,7 @@ export async function readSource(ref: SourceRef): Promise<SourceRead> {
     // counter would be more bookkeeping than the log is worth; what a reader of
     // the log needs is that we looked at N and could use M.
     skipped: read.sampled > read.notes.length ? { unusable: read.sampled - read.notes.length } : {},
+    window: read.window,
   };
 }
 
@@ -44,27 +67,26 @@ export async function readSource(ref: SourceRef): Promise<SourceRead> {
  * `null` when nodeinfo is absent or unreadable: this is a real fact about a real
  * server or it is nothing (rule 8).
  */
-export async function readSoftware(host: string): Promise<string | null> {
+export async function readSoftware(
+  host: string,
+  options: FediverseReadOptions = {}
+): Promise<string | null> {
+  const read = (url: string) =>
+    fetchText(url, { accept: 'application/json' }, { timeoutMs: 5000, maxBytes: 256 * 1024, ...options });
   try {
-    const discovery = await fetch(`https://${host}/.well-known/nodeinfo`, {
-      headers: { accept: 'application/json', 'user-agent': 'xrend/0.1 (+fediverse ingest)' },
-      signal: AbortSignal.timeout(5000),
-    });
+    const discovery = await read(`https://${host}/.well-known/nodeinfo`);
     if (!discovery.ok) return null;
 
-    const links = (await discovery.json()) as { links?: { rel?: string; href?: string }[] };
+    const links = JSON.parse(discovery.text) as { links?: { rel?: string; href?: string }[] };
     const href = links.links?.filter((link) => typeof link.href === 'string').at(-1)?.href;
     if (!href) return null;
     // Must stay on the host that told us about it.
     if (new URL(href).hostname.toLowerCase() !== host) return null;
 
-    const document = await fetch(href, {
-      headers: { accept: 'application/json', 'user-agent': 'xrend/0.1 (+fediverse ingest)' },
-      signal: AbortSignal.timeout(5000),
-    });
+    const document = await read(href);
     if (!document.ok) return null;
 
-    const info = (await document.json()) as { software?: { name?: unknown } };
+    const info = JSON.parse(document.text) as { software?: { name?: unknown } };
     return typeof info.software?.name === 'string' ? info.software.name : null;
   } catch {
     return null;

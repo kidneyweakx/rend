@@ -15,10 +15,22 @@ import {
   readCursors,
   readRecentPostIds,
 } from "../algorithm/reservoir";
-import type { AlgorithmDatabase } from "../algorithm/types";
+import type {
+  AlgorithmDatabase,
+  CursorAdvance,
+  ReservoirCursors,
+} from "../algorithm/types";
 
 /** §6.2: refill before hard filtering, when a lane has fewer than 40 posts. */
 export const CANDIDATE_LOW_WATER_THRESHOLD = 40;
+
+/**
+ * What a head sync asks each lane for even when the lane is "full".
+ *
+ * A full lane is full of posts that were new *last* time. Without a floor, a
+ * reservoir that reached 40 once would never ask for anything newer again.
+ */
+export const CANDIDATE_HEAD_NEED = 20;
 
 export type FetchCandidates = (
   request: CandidateRequest,
@@ -29,7 +41,13 @@ export interface CandidateSyncOptions {
   db: AlgorithmDatabase;
   fetchCandidates: FetchCandidates;
   profileKey: string;
-  cupId: string;
+  /**
+   * The cup whose unshown inventory `need` is counted against. A getter, so one
+   * coordinator — and so one in-flight request — serves the whole profile
+   * while the active cup changes underneath it (§6.3: single-flight is per
+   * profile, not per cup).
+   */
+  cupId: string | (() => string);
   windowMs?: number;
   now?: () => number;
   /** Lets the owner discard a response if the active account changed. */
@@ -38,6 +56,23 @@ export interface CandidateSyncOptions {
 
 export interface CandidateSyncCallOptions {
   force?: boolean;
+  /**
+   * `head` asks every lane for its newest posts (null lane cursors) and
+   * revives lanes marked exhausted; `tail` — the default — continues each lane
+   * from its stored cursor towards older posts.
+   *
+   * The server pages one way only, newest first, so a sync that always sent
+   * the stored cursor could never see a post published after the first sync,
+   * nor a lane that was empty on day one (a new account with no follows) and
+   * filled later. Refresh is when the reader asks "what's new", so refresh is
+   * a head sync; scrolling to the end is a tail sync.
+   *
+   * Known and accepted: if more than one head page arrives between two
+   * refreshes, the posts between that page and the previous head are skipped
+   * rather than paged in. The reservoir is a 48-hour window, not an archive,
+   * and the tail never re-walks ground it has covered.
+   */
+  direction?: "head" | "tail";
   /** Refreshes policy invalidations even when all content lanes are full. */
   requirePolicySync?: boolean;
   signal?: AbortSignal;
@@ -66,17 +101,32 @@ export interface CandidateSyncCoordinator {
 export function deriveCandidateNeed(
   inventory: Readonly<Record<CandidateLane, number>>,
   exhausted: Partial<Readonly<Record<CandidateLane, boolean>>> = {},
+  direction: "head" | "tail" = "tail",
 ): CandidateNeed {
   const raw = Object.fromEntries(
-    CANDIDATE_LANES.map((lane) => [
-      lane,
-      exhausted[lane]
-        ? 0
-        : Math.min(
-            Math.max(0, CANDIDATE_LOW_WATER_THRESHOLD - inventory[lane]),
+    CANDIDATE_LANES.map((lane) => {
+      const deficit = Math.max(
+        0,
+        CANDIDATE_LOW_WATER_THRESHOLD - inventory[lane],
+      );
+      // Exhaustion is a statement about the tail. The head of a lane can have
+      // grown since, which is what a refresh is for, so it never zeroes it.
+      // The floor is fixed rather than tied to anything the recipe filtered,
+      // so it says nothing about the recipe (§21.2-15).
+      if (direction === "head") {
+        return [
+          lane,
+          Math.min(
+            Math.max(deficit, CANDIDATE_HEAD_NEED),
             CANDIDATE_NEED_PER_LANE_MAX,
           ),
-    ]),
+        ];
+      }
+      return [
+        lane,
+        exhausted[lane] ? 0 : Math.min(deficit, CANDIDATE_NEED_PER_LANE_MAX),
+      ];
+    }),
   ) as CandidateNeed;
 
   const total = CANDIDATE_LANES.reduce((sum, lane) => sum + raw[lane], 0);
@@ -100,6 +150,38 @@ export function deriveCandidateNeed(
   }
 
   return scaled;
+}
+
+/**
+ * The positions to store after a response.
+ *
+ * A tail response's positions are stored as they came. A head response
+ * started from the top, so its lane cursor points just below the newest
+ * posts; adopting it would throw away how far the tail had already read. A
+ * lane therefore keeps its stored tail when it has a live one, and takes the
+ * head's position only when it had none or had run dry. The policy cursor is
+ * never part of this: it always advances.
+ */
+export function settleCursors(
+  stored: ReservoirCursors,
+  response: Pick<CandidateResponse, "cursor" | "exhausted" | "coveredSince">,
+  options: { direction: "head" | "tail"; reset: boolean },
+): CursorAdvance {
+  const advance: CursorAdvance = {
+    cursor: { ...response.cursor },
+    exhausted: { ...response.exhausted },
+    coveredSince: { ...response.coveredSince },
+  };
+  if (options.direction === "tail" || options.reset) return advance;
+
+  for (const lane of CANDIDATE_LANES) {
+    const tail = stored[lane];
+    if (tail.cursor === null || tail.exhausted) continue;
+    advance.cursor[lane] = tail.cursor;
+    advance.exhausted[lane] = false;
+    advance.coveredSince[lane] = tail.coveredSince;
+  }
+  return advance;
 }
 
 export function createCandidateSync(
@@ -165,16 +247,21 @@ async function executeSync(
     const inventory = await countLaneInventory(
       options.db,
       profileKey,
-      options.cupId,
+      typeof options.cupId === "function" ? options.cupId() : options.cupId,
       windowMs,
       now,
     );
     const cursors = await readCursors(options.db, profileKey);
-    const need = deriveCandidateNeed(inventory, {
-      channels: cursors.channels.exhausted,
-      explore: cursors.explore.exhausted,
-      following: cursors.following.exhausted,
-    });
+    const direction = callOptions.direction ?? "tail";
+    const need = deriveCandidateNeed(
+      inventory,
+      {
+        channels: cursors.channels.exhausted,
+        explore: cursors.explore.exhausted,
+        following: cursors.following.exhausted,
+      },
+      direction,
+    );
 
     if (!isCurrent())
       return { status: "stale", data: null, reason: staleReason() };
@@ -194,11 +281,12 @@ async function executeSync(
     if (!isCurrent())
       return { status: "stale", data: null, reason: staleReason() };
 
+    const head = direction === "head";
     const request: CandidateRequest = {
       cursor: {
-        following: cursors.following.cursor,
-        channels: cursors.channels.cursor,
-        explore: cursors.explore.cursor,
+        following: head ? null : cursors.following.cursor,
+        channels: head ? null : cursors.channels.cursor,
+        explore: head ? null : cursors.explore.cursor,
         policy: cursors.policy.cursor,
       },
       need,
@@ -222,11 +310,10 @@ async function executeSync(
       {
         invalidations: response.invalidations,
         candidates: response.candidates,
-        cursors: {
-          cursor: response.cursor,
-          exhausted: response.exhausted,
-          coveredSince: response.coveredSince,
-        },
+        cursors: settleCursors(cursors, response, {
+          direction,
+          reset: response.invalidations.resetReservoir,
+        }),
         receivedAt,
       },
       isCurrent,

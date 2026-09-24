@@ -33,7 +33,7 @@ import { useTheme } from '../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../libs/api/client';
 import { createPost } from '../libs/api/xrend';
 import { useSession } from '../libs/auth/use-session';
-import { readFeedSync } from '../libs/feed/feed-cache';
+import { readServerModeSync } from '../libs/feed/server-mode';
 import { invalidateFeed } from '../libs/feed/use-feed';
 import { formatDate } from '../libs/format';
 import { useI18n, useT, type TranslationKey } from '../libs/i18n';
@@ -78,14 +78,12 @@ export default function ComposeScreen() {
   const [celebrating, setCelebrating] = useState(false);
 
   // The server decides when night mode starts, so prefer its answer from the
-  // last feed response. The device clock is only a fallback for a cold start
+  // last candidate sync. The device clock is only a fallback for a cold start
   // that has never talked to the API — a skewed clock must not silently block
   // valid daytime posts, and the server enforces the real rule regardless.
   const [nightSnack] = useState(() => {
-    const cached = readFeedSync();
-    return cached && !cached.isStale
-      ? cached.response.mode === 'night_snack'
-      : isNightSnackTime(new Date());
+    const serverMode = readServerModeSync();
+    return serverMode !== null ? serverMode === 'night_snack' : isNightSnackTime(new Date());
   });
   const allowed = allowedCategoriesAt(nightSnack);
 

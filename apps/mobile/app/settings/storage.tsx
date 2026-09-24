@@ -19,7 +19,6 @@ import {
 import { resetLocalAlgorithm } from "../../libs/auth/local-account-state";
 import { DEFAULT_CUP_NAME } from "../../libs/cups/store";
 import { forgetExplanations } from "../../libs/feed/explanation-store";
-import { clearFeedCache } from "../../libs/feed/feed-cache";
 import { resetInboxUnread } from "../../libs/inbox/react";
 import { invalidateFeed } from "../../libs/feed/use-feed";
 import { useI18n, useT } from "../../libs/i18n";
@@ -46,7 +45,6 @@ export default function StorageScreen() {
 
   const handleClearCache = async () => {
     if (cacheCleared || clearing) return;
-    clearFeedCache();
     clearCache();
     setClearing(true);
     try {

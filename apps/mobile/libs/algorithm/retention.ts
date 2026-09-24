@@ -59,6 +59,16 @@ export const INBOX_MAX_ITEMS = 100;
 /** §13.2: rejected suggestion cooldown, 30 days. */
 export const DECLINED_SUGGESTION_MAX_AGE_MS = 30 * DAY_MS;
 
+/**
+ * How long a device import marker outlives its post's own timestamp.
+ *
+ * The fetcher refuses anything older than `CANDIDATE_MAX_AGE_MS` by the post's
+ * own clock, so a marker only has to last until its post is that old — plus a
+ * day of slack for the difference between the remote server's clock and ours.
+ * Any sooner and a post still on a source's first page could come back as new.
+ */
+export const DEVICE_IMPORT_MAX_AGE_MS = CANDIDATE_MAX_AGE_MS + DAY_MS;
+
 export interface SweepOptions {
   /**
    * The model version whose embeddings are still worth keeping.
@@ -80,6 +90,7 @@ export interface SweepResult {
   historyRemoved: number;
   inboxRemoved: number;
   declinesRemoved: number;
+  importsRemoved: number;
 }
 
 /**
@@ -104,6 +115,7 @@ export async function sweep(
     historyRemoved: 0,
     inboxRemoved: 0,
     declinesRemoved: 0,
+    importsRemoved: 0,
   };
 
   await db.withTransactionAsync(async () => {
@@ -123,6 +135,7 @@ export async function sweep(
       (await sweepInboxAge(db, profileKey, now)) + (await sweepInboxCount(db, profileKey));
 
     result.declinesRemoved = await sweepDeclinedSuggestions(db, profileKey, now);
+    result.importsRemoved = await sweepDeviceImports(db, profileKey, now);
   });
 
   return result;
@@ -281,6 +294,19 @@ async function sweepDeclinedSuggestions(
   const result = await db.runAsync(
     'DELETE FROM declined_suggestions WHERE profile_key = ? AND declined_at < ?',
     [profileKey, now - DECLINED_SUGGESTION_MAX_AGE_MS]
+  );
+  return result.changes;
+}
+
+/** See `DEVICE_IMPORT_MAX_AGE_MS`. Measured on the post's clock, like the fetcher's own cut-off. */
+async function sweepDeviceImports(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  now: number
+): Promise<number> {
+  const result = await db.runAsync(
+    'DELETE FROM device_imports WHERE profile_key = ? AND created_at < ?',
+    [profileKey, now - DEVICE_IMPORT_MAX_AGE_MS]
   );
   return result.changes;
 }

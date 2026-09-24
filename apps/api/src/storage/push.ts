@@ -1,7 +1,7 @@
 // Push devices, in D1. Client-owned feed spec §15.3.
 //
 // A row is a token, its owner, a switch, a generation and wake bookkeeping —
-// see `migrations/0009_push_devices.sql` for why there is nothing else, and
+// see `migrations/0010_push_devices.sql` for why there is nothing else, and
 // why there must never be.
 
 import { PUSH_DEVICES_PER_ACCOUNT_MAX } from '@repo/core';

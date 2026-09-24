@@ -14,3 +14,4 @@ export * from './soften';
 export * from './sources';
 export * from './subscription';
 export * from './topics';
+export * from './fediverse';

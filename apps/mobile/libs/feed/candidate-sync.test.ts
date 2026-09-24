@@ -17,7 +17,11 @@ import {
   readCursors,
   writeCursors,
 } from "../algorithm/reservoir";
-import { createCandidateSync, deriveCandidateNeed } from "./candidate-sync";
+import {
+  CANDIDATE_HEAD_NEED,
+  createCandidateSync,
+  deriveCandidateNeed,
+} from "./candidate-sync";
 
 const PROFILE_KEY = "guest:test-install";
 const CUP_ID = "cup_daily";
@@ -441,5 +445,57 @@ describe("candidate sync", () => {
         [PROFILE_KEY],
       ),
     ).toEqual({ count: 0 });
+  });
+
+  test("a head sync asks every lane from the top, exhausted or full, and keeps the tail", async () => {
+    const db = await createTestDatabase();
+    await seedInventory(db, 40, { kind: "explore" });
+    await writeCursors(
+      db,
+      PROFILE_KEY,
+      makeCursors({
+        cursor: { channels: null, explore: "e-tail", following: "f-tail", policy: "p1" },
+        exhausted: { channels: false, explore: false, following: true },
+      }),
+      NOW,
+    );
+
+    let request: CandidateRequest | undefined;
+    const sync = createCandidateSync({
+      db,
+      fetchCandidates: async (value) => {
+        request = value;
+        return response({
+          cursor: { channels: "c-head", explore: "e-head", following: "f-head", policy: "p2" },
+        });
+      },
+      now: () => NOW,
+      profileKey: PROFILE_KEY,
+      cupId: () => CUP_ID,
+      windowMs: CANDIDATE_WINDOW_MS,
+    });
+
+    await sync.sync({ direction: "head" });
+
+    // Lane cursors are dropped so the server starts at the newest post; the
+    // policy cursor is not a lane and keeps its place.
+    expect(request?.cursor).toEqual({
+      channels: null,
+      explore: null,
+      following: null,
+      policy: "p1",
+    });
+    // Explore is "full" and Following "exhausted"; both are still asked (the
+    // 90-post total then scales every lane proportionally).
+    expect(request?.need.explore).toBeGreaterThan(0);
+    expect(request?.need.explore).toBeLessThanOrEqual(CANDIDATE_HEAD_NEED);
+    expect(request?.need.following).toBeGreaterThan(0);
+
+    const stored = await readCursors(db, PROFILE_KEY);
+    // A live tail survives a head page; an exhausted or missing one takes the head's.
+    expect(stored.explore.cursor).toBe("e-tail");
+    expect(stored.following.cursor).toBe("f-head");
+    expect(stored.channels.cursor).toBe("c-head");
+    expect(stored.policy.cursor).toBe("p2");
   });
 });

@@ -54,6 +54,13 @@ export function GuestMergePrompt() {
           <ThemedText variant="bodyMedium" tone="secondary">
             {t("auth.guestMerge.body", { cups: plan.cupNames.join("、") })}
           </ThemedText>
+          {/* Named, not counted — same reason as the cups: on a shared tablet
+              the person signing in has to recognise these as theirs. */}
+          {plan.sourceLabels.length > 0 ? (
+            <ThemedText variant="bodySmall" tone="secondary">
+              {t("auth.guestMerge.sources", { sources: plan.sourceLabels.join("、") })}
+            </ThemedText>
+          ) : null}
           <ThemedButton
             label={t("auth.guestMerge.merge")}
             onPress={() => {

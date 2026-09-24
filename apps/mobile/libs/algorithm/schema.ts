@@ -89,6 +89,8 @@ export const ALGORITHM_TABLES = [
   "info_subscriptions",
   "inbox_items",
   "declined_suggestions",
+  "device_source_state",
+  "device_imports",
 ] as const;
 
 /** Regenerable state removed by Settings → Clear cache, not user declarations. */
@@ -99,6 +101,8 @@ export const ALGORITHM_CACHE_TABLES = [
   "lane_cursors",
   "post_embeddings",
   "rule_embeddings",
+  "device_source_state",
+  "device_imports",
 ] as const;
 
 const SCHEMA = `
@@ -273,4 +277,50 @@ CREATE TABLE IF NOT EXISTS declined_suggestions (
 
 CREATE INDEX IF NOT EXISTS declined_suggestions_at
   ON declined_suggestions (profile_key, declined_at);
+-- Run state for each source this phone fetches itself (libs/fediverse). The
+-- list of sources is user-declared and lives in MMKV prefs; this is only what
+-- happened the last time we asked, so clearing it costs one early re-fetch.
+CREATE TABLE IF NOT EXISTS device_source_state (
+  profile_key   TEXT NOT NULL,
+  source_id     TEXT NOT NULL,
+  last_run_at   INTEGER,
+  last_ok_at    INTEGER,
+  -- A SourceProblem, or NULL after a read that worked.
+  last_problem  TEXT,
+  last_sampled  INTEGER,
+  last_imported INTEGER,
+  -- Consecutive failures, for the backoff. Reset by a read that works.
+  failures      INTEGER NOT NULL DEFAULT 0,
+  next_run_at   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (profile_key, source_id)
+);
+
+-- What this phone has imported, per source. Three jobs:
+--
+--  * dedupe across runs, including after the candidate aged out of the 48-hour
+--    window — without it the next read would put the same post back as new;
+--  * dedupe across sources, by object id and by canonical URL (a Matters
+--    article arrives as an Article and a companion Note with one URL);
+--  * reconcile: a post from this source inside a fresh read's covered window
+--    and missing from it has been deleted upstream (core fediverse/window.ts).
+--
+-- Deliberately outside \`removePosts()\`: withdrawing a post locally must not
+-- forget that it was seen, or the next read would import it again.
+CREATE TABLE IF NOT EXISTS device_imports (
+  profile_key TEXT NOT NULL,
+  source_id   TEXT NOT NULL,
+  object_id   TEXT NOT NULL,
+  url         TEXT NOT NULL,
+  post_id     TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, source_id, object_id)
+);
+
+CREATE INDEX IF NOT EXISTS device_imports_window
+  ON device_imports (profile_key, source_id, created_at);
+CREATE INDEX IF NOT EXISTS device_imports_object
+  ON device_imports (profile_key, object_id);
+CREATE INDEX IF NOT EXISTS device_imports_url
+  ON device_imports (profile_key, url);
 `;

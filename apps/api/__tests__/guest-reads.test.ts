@@ -59,6 +59,24 @@ describe('guest reads', () => {
     ).toBe(200);
   });
 
+  /**
+   * The route parameter arrives decoded. Decoding it again made a literal `%`
+   * a URIError, i.e. a 500 for what is at worst an unusable topic name — the
+   * topic check decides that, not the decoder.
+   */
+  test('a topic is decoded once, so a percent sign is never a crash', async () => {
+    const app = readApp();
+    const bindings = env();
+
+    expect((await app.request('/v1/topics/%E8%B2%93', { method: 'GET' }, bindings)).status).toBe(
+      200
+    );
+    const percent = await app.request('/v1/topics/%25', { method: 'GET' }, bindings);
+    expect(percent.status).toBeLessThan(500);
+    const trailing = await app.request('/v1/topics/%E8%B2%93%25', { method: 'GET' }, bindings);
+    expect(trailing.status).toBeLessThan(500);
+  });
+
   test('a guest gets no viewer reaction and no block list', async () => {
     const app = createApiApp();
     app.use('*', optionalSession);

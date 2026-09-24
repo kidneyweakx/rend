@@ -18,6 +18,7 @@ import {
   readCupsSync,
   type SyncKeyValueStore,
 } from "../cups/store";
+import { clearDeviceSourcesSync } from "../fediverse/device-sources";
 
 export interface LocalAccountStateDependencies {
   /** The profile-keyed cup and avoid-rule store. */
@@ -42,6 +43,9 @@ export async function clearLocalAccountState(
 ): Promise<void> {
   clearCupsSync(prefs, profileKey);
   clearAvoidRulesSync(prefs, profileKey);
+  // The reading list this phone fetched on the account's behalf. Leaving it
+  // would hand the next person to sign in here the previous one's follows.
+  clearDeviceSourcesSync(prefs, profileKey);
   clearProfileViewports(viewport, profileKey);
   await clearProfile(db, profileKey);
 }

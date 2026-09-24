@@ -105,6 +105,9 @@ export default {
         console.log(
           `fediverse ingest: imported ${summary.imported} from ${summary.sources} source(s)` +
             (summary.deferred ? `, deferred ${summary.deferred}` : '') +
+            (summary.backingOff ? `, backing off ${summary.backingOff}` : '') +
+            (summary.withdrawn ? `, withdrew ${summary.withdrawn}` : '') +
+            (summary.updated ? `, updated ${summary.updated}` : '') +
             `, skipped ${JSON.stringify(summary.skipped)}` +
             (summary.failures.length ? `, failures: ${summary.failures.join('; ')}` : '')
         );

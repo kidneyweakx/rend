@@ -87,6 +87,14 @@ export const RemoteOriginSchema = v.object({
   host: v.string(),
   /** Canonical URL of the original post. */
   url: v.string(),
+  /**
+   * The author's own display name, when the source served one.
+   *
+   * Optional because rows imported before it existed do not have it, and absent
+   * rather than guessed when the source did not say — the card falls back to
+   * the handle, which is always true.
+   */
+  displayName: v.optional(v.pipe(v.string(), v.maxLength(80))),
 });
 
 /**
@@ -518,16 +526,31 @@ export const CandidateCursorSchema = v.object({
  * whether a source is a preset lives on `SourceSummary.preset`, and encoding it
  * a second time here would give it a second chance to disagree with itself.
  */
+/**
+ * `via: 'device'` — this phone fetched the post itself, from a source only this
+ * phone knows about.
+ *
+ * The server never sets it; it exists so the device can tell its own supply
+ * apart from the server's. That matters for more than the card: the candidate
+ * request's `need` is computed from how much server supply the reservoir holds,
+ * and if device-fetched posts counted towards it, the size of every request
+ * would drop in step with how much this person reads privately — the one thing
+ * fetching on the device exists to keep from the server.
+ */
+const DeliveryViaSchema = v.optional(v.literal('device'));
+
 export const DeliveryReasonSchema = v.variant('kind', [
   v.object({
     kind: v.literal('following'),
     /** `@someone@example.social` — the followed actor, as it federates. */
     label: v.string(),
+    via: DeliveryViaSchema,
   }),
   v.object({
     kind: v.literal('subscribed_source'),
     /** `tag:example.social:%E5%92%96%E5%95%A1`. Matches `SourceSummary.id`. */
     sourceId: v.string(),
+    via: DeliveryViaSchema,
   }),
   /**
    * Everything visible that cleared the instance's own floor. No label: there

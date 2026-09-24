@@ -28,6 +28,12 @@ describe('parseAcct', () => {
     expect(parseAcct('https://matters.town/ap/users/hi176')).toEqual(expected);
   });
 
+  test('reads the author out of a status URL rather than its post id', () => {
+    const expected = { user: 'poga', host: 'g0v.social' };
+    expect(parseAcct('https://g0v.social/@poga/113085123456789')).toEqual(expected);
+    expect(parseAcct('https://g0v.social/users/poga/statuses/113085123456789')).toEqual(expected);
+  });
+
   test('refuses a handle with no host rather than guessing one', () => {
     expect(parseAcct('@hi176')).toBeNull();
     expect(parseAcct('')).toBeNull();

@@ -99,10 +99,17 @@ function parseSignatureHeader(header: string): ParsedSignature | null {
   if (!keyId || !signature) return null;
 
   const algorithm = fields.get('algorithm');
-  // Only RSA-SHA256 is accepted. `hs2019` and the rest would need a different
-  // verification path, and silently treating them as rsa-sha256 would mean
-  // verifying nothing.
-  if (algorithm && algorithm !== 'rsa-sha256') return null;
+  // RSA-SHA256, named either way. `hs2019` is the later draft's "look at the
+  // key" placeholder, and what several servers send for exactly the RSA
+  // PKCS#1 v1.5 / SHA-256 signature Mastodon makes. It is accepted only
+  // because verification then imports the actor's key *as* an RSA key: an
+  // Ed25519 or ECDSA key fails that import and the request is refused, rather
+  // than being checked with an algorithm it was never signed with. Every other
+  // name is refused outright.
+  if (algorithm && algorithm !== 'rsa-sha256' && algorithm !== 'hs2019') return null;
+  // `(created)` and `(expires)` are hs2019 pseudo-headers this verifier does not
+  // reconstruct. Covering them would make the signing string ours to guess.
+  if (headers.some((name) => name === '(created)' || name === '(expires)')) return null;
 
   return { keyId, headers, signature };
 }
@@ -205,10 +212,19 @@ export async function verifySignature(
     headers[name] = request.headers.get(name) ?? '';
   }
 
-  const signature = Uint8Array.from(atob(parsed.signature), (char) => char.charCodeAt(0));
+  let publicKey: CryptoKey;
+  let signature: Uint8Array;
+  try {
+    // Throws for anything that is not an RSA key — which is the whole of what
+    // makes accepting `hs2019` safe. See `parseSignatureHeader`.
+    publicKey = await importPublicKey(sender.publicKeyPem);
+    signature = Uint8Array.from(atob(parsed.signature), (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
   const valid = await crypto.subtle.verify(
     'RSASSA-PKCS1-v1_5',
-    await importPublicKey(sender.publicKeyPem),
+    publicKey,
     signature as unknown as ArrayBuffer,
     encoder.encode(
       signingString(request.method, `${url.pathname}${url.search}`, headers, parsed.headers)

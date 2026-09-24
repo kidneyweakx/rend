@@ -11,22 +11,23 @@ import { storeFor } from '../storage/store';
 import { handleFor } from '@repo/core';
 import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../env';
-import { acceptActivity, noteObject, personActor } from '../fediverse/actor';
+import { acceptActivity, noteActivity, noteObject, personActor } from '../fediverse/actor';
 import { ACTIVITY_JSON, actorId, fediverseConfig, preferredUsername } from '../fediverse/config';
 import { deliverToInbox } from '../fediverse/deliver';
 import { ensureKeyPair, keyIdFor } from '../fediverse/keys';
 import { verifySignature } from '../fediverse/signature';
 import { notFound } from '../http';
+import { isAuthoredBy, readUpdatedObject, withdrawActor } from '../fediverse/inbound';
+import { applyUpstream, withdrawImported } from '../fediverse/reconcile';
 import {
   addFollower,
   countFollowers,
   findIngestedPost,
-  forgetIngested,
   removeFollower,
 } from '../storage/fediverse';
 import { isPostId } from '../storage/keys';
-import { deletePost, getPost } from '../storage/posts';
-import { getUser, userIdForUsername } from '../storage/users';
+import { getPost, listOutboxPosts } from '../storage/posts';
+import { anyViolentMode, getUser, userIdForUsername } from '../storage/users';
 
 export const fediverseRoutes = new Hono<AppBindings>();
 
@@ -104,6 +105,58 @@ fediverseRoutes.get('/ap/users/:username/followers', async (c) => {
     // Deliberately not enumerated. Who follows you is nobody else's business,
     // and xrend has no follower list in its own UI either.
     orderedItems: [],
+  });
+});
+
+/** Items per outbox page. Mastodon's own page size. */
+const OUTBOX_PAGE = 20;
+
+/**
+ * `GET /ap/users/:username/outbox` — the Person document advertises this, so it
+ * has to answer; a dangling `outbox` link is something remote servers fetch,
+ * fail on, and then treat the whole actor as broken.
+ *
+ * The collection is a summary pointing at its first page; `?page=true` (plus
+ * `&cursor=` to continue) is the page, as `Create` activities built by the same
+ * `noteActivity` delivery uses — so a server backfilling from here sees the
+ * notes it would have been pushed. D1 only; see `listOutboxPosts` for why the
+ * hot window bounds what is listed and why `totalItems` says so.
+ */
+fediverseRoutes.get('/ap/users/:username/outbox', async (c) => {
+  const config = fediverseConfig(c.env);
+  if (!config) throw notFound('Federation is not enabled on this instance.');
+
+  const store = storeFor(c.env);
+  const userId = await userIdForUsername(store, c.req.param('username'));
+  if (!userId) throw notFound('No such actor.');
+
+  const id = `${actorId(config, userId)}/outbox`;
+  const cursorParam = c.req.query('cursor');
+  const cursor = cursorParam && isPostId(cursorParam) ? cursorParam : undefined;
+  const window = await listOutboxPosts(store, userId, OUTBOX_PAGE, cursor);
+
+  if (c.req.query('page') === undefined) {
+    return activityJson({
+      '@context': 'https://www.w3.org/ns/activitystreams',
+      id,
+      type: 'OrderedCollection',
+      totalItems: window.total,
+      first: `${id}?page=true`,
+    });
+  }
+
+  const pageId = cursor ? `${id}?page=true&cursor=${cursor}` : `${id}?page=true`;
+  return activityJson({
+    '@context': 'https://www.w3.org/ns/activitystreams',
+    id: pageId,
+    type: 'OrderedCollectionPage',
+    partOf: id,
+    totalItems: window.total,
+    orderedItems: window.posts.map((post) => {
+      const { '@context': _context, ...activity } = noteActivity(config, post);
+      return activity;
+    }),
+    ...(window.nextCursor ? { next: `${id}?page=true&cursor=${window.nextCursor}` } : {}),
   });
 });
 
@@ -214,19 +267,68 @@ async function handleInbox(c: Context<AppBindings>) {
     }
 
     case 'Delete': {
-      // An author deleting their post upstream must delete the copy we ingested.
       const target = objectId(activity.object);
       if (!target) return c.body(null, 202);
+      const now = Date.now();
 
+      // The account itself going away: everything we imported from it goes too.
+      // Only the signer can be the subject — an actor cannot delete another.
+      if (target === sender.actorId) {
+        await withdrawActor(store, sender, now);
+        return c.body(null, 202);
+      }
+
+      // An author deleting their post upstream must delete the copy we ingested.
       const postId = await findIngestedPost(bucket, target);
       if (!postId) return c.body(null, 202);
 
       const post = await getPost(store, postId);
-      // Only the account that wrote it may retract it.
-      if (post?.remote && post.remote.objectId === target) {
-        await deletePost(store, post);
+      // Only the account that wrote it may retract it — see `isAuthoredBy` for
+      // why a valid signature alone is not that.
+      if (!post) {
+        // A marker left by a partial cleanup: nothing to delete, and nothing
+        // that makes the sender's claim to it checkable. Leave it for the poll.
+        return c.body(null, 202);
       }
-      await forgetIngested(bucket, target);
+      if (!isAuthoredBy(sender, post)) {
+        return c.json(
+          { error: { code: 'forbidden', message: 'Only the author may delete this.' } },
+          403
+        );
+      }
+      await withdrawImported(store, post, now);
+      return c.body(null, 202);
+    }
+
+    case 'Update': {
+      // An author editing a post we imported. The edit goes through the same
+      // door the original did: if the new form would not have been let in, the
+      // copy is removed; otherwise its words are replaced with the new ones,
+      // cooled the same way.
+      const target = objectId(activity.object);
+      if (!target || typeof activity.object !== 'object') return c.body(null, 202);
+
+      const postId = await findIngestedPost(bucket, target);
+      if (!postId) return c.body(null, 202);
+      const post = await getPost(store, postId);
+      if (!post) return c.body(null, 202);
+      if (!isAuthoredBy(sender, post)) {
+        return c.json(
+          { error: { code: 'forbidden', message: 'Only the author may edit this.' } },
+          403
+        );
+      }
+
+      const now = Date.now();
+      const reading = readUpdatedObject(activity.object, post, sender);
+      if (reading.kind === 'ignored') return c.body(null, 202);
+      if (reading.kind === 'refused') {
+        await withdrawImported(store, post, now);
+        return c.body(null, 202);
+      }
+      // The same rule ingest uses: uncooled content only while somebody asked.
+      const allowRaw = await anyViolentMode(store);
+      await applyUpstream(store, post, reading.note, { allowRaw, now });
       return c.body(null, 202);
     }
 

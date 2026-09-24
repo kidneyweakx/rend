@@ -10,10 +10,12 @@ import {
   type Post,
 } from "@repo/core";
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import { AppState } from "react-native";
 import { ApiError, type ApiErrorCode } from "../api/client";
 import { fetchCandidates } from "../api/xrend";
 import {
   clearProfileViewports,
+  isGuestProfileKey,
   localProfileKey,
   markShown,
   openAlgorithmDatabase,
@@ -31,7 +33,10 @@ import {
   readViewportSync,
   writeViewportSync,
 } from "../cups/viewport";
-import { prefs, viewport } from "../storage";
+import { prefs, readBoolean, viewport } from "../storage";
+import { PREF_KEYS } from "../storage/keys";
+import { syncDeviceSources } from "../fediverse/runner";
+import { writeServerModeSync } from "./server-mode";
 import { createMobileEmbeddingAdapter } from "../ml/mobile";
 import {
   createCandidateSync,
@@ -48,6 +53,12 @@ const LOCAL_SCAN_BATCH = 100;
 const LOCAL_SCAN_LIMIT = 500;
 const LOCAL_CURSOR = "local";
 const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+/**
+ * §6.2: "refill 後經 hard filters 仍不足 20：停止，不做第二次 waterfall request".
+ * Scrolling to the end may ask the server once; scrolling to the end again a
+ * second later reads what the reservoir already has.
+ */
+const PAGINATION_SYNC_COOLDOWN_MS = 60 * 1000;
 
 export interface FeedState {
   posts: Post[];
@@ -55,6 +66,11 @@ export interface FeedState {
   nextCursor: string | null;
   /** `cold` is a first-ever launch. A valid viewport is immediately `ready`. */
   status: "cold" | "ready" | "error";
+  /**
+   * The last sync's failure. With posts on screen this is the "stale" state
+   * (§16.1: 「Request 失敗但有 cache：保留 Feed，顯示 non-blocking stale state」);
+   * without any it is the error screen.
+   */
   error: ApiErrorCode | null;
   refreshing: boolean;
   loadingMore: boolean;
@@ -83,6 +99,8 @@ type FeedAction =
       cursor: string | null;
       at: number;
       diagnostics: FeedDiagnostics;
+      /** Set when the sync behind this page failed and the page is the reservoir's. */
+      error: ApiErrorCode | null;
     }
   | {
       type: "more_loaded";
@@ -178,7 +196,7 @@ function reducer(state: FeedState, action: FeedAction): FeedState {
         mode: action.mode,
         nextCursor: action.cursor,
         status: "ready",
-        error: null,
+        error: action.error,
         refreshing: false,
         generatedAt: action.at,
         diagnostics: action.diagnostics,
@@ -296,10 +314,37 @@ async function readRankedPage(
         embeddingAdapter: context.adapter,
         explain: true,
         limit: PAGE_SIZE,
+        violentMode: violentModeOn(context.profileKey),
       }),
   });
   rememberFeedPass(context.profileKey, context.cup.id, page.result);
   return page;
+}
+
+/**
+ * 暴力模式, from the MMKV mirror of the server's setting. A guest never has it.
+ * Read per page rather than captured in the context, so turning it off takes
+ * effect on the very next read instead of the next context rebuild.
+ */
+function violentModeOn(profileKey: string): boolean {
+  return (
+    !isGuestProfileKey(profileKey) &&
+    readBoolean(prefs, PREF_KEYS.violentMode, false)
+  );
+}
+
+/**
+ * The mode to use when the server did not answer this time.
+ *
+ * §6.3: the phone may *enter* 宵夜 on its own clock (default-deny), but it may
+ * not *leave* it on its own — only the server's next answer can bring back
+ * content it withheld. So: night if either the last server answer or the
+ * device clock says night.
+ */
+function fallbackMode(lastKnown: FeedMode): FeedMode {
+  return lastKnown === "night_snack" || feedModeAt(new Date()) === "night_snack"
+    ? "night_snack"
+    : "normal";
 }
 
 function diagnosticsFor(result: LocalPipelineResult): FeedDiagnostics {
@@ -324,6 +369,7 @@ export function useFeed() {
   const refreshInFlight = useRef<Promise<void> | null>(null);
   const paging = useRef(false);
   const generation = useRef(0);
+  const lastPageSyncAt = useRef(0);
 
   useEffect(() => {
     latest.current = state;
@@ -362,18 +408,24 @@ export function useFeed() {
       avoids,
       avoidsSnapshot,
       db,
-      // Shared per profile with a background wake's sync (§6.3).
-      sync: shareProfileFlight(
-        profileKey,
-        createCandidateSync({
-          db,
-          fetchCandidates,
-          profileKey,
-          cupId: cup.id,
-          windowMs: CANDIDATE_WINDOW_MS,
-          isProfileCurrent: () => localProfileKey(prefs) === profileKey,
-        }),
-      ),
+      // One coordinator per profile, not per cup: a cup switch or a recipe
+      // edit rebuilds the context, and a fresh coordinator each time would
+      // let two syncs for the same profile run side by side (§6.3). It is
+      // also shared with a background wake's sync through the profile flight.
+      sync:
+        previous?.profileKey === profileKey
+          ? previous.sync
+          : shareProfileFlight(
+              profileKey,
+              createCandidateSync({
+                db,
+                fetchCandidates,
+                profileKey,
+                cupId: () => context.current?.cup.id ?? cup.id,
+                windowMs: CANDIDATE_WINDOW_MS,
+                isProfileCurrent: () => localProfileKey(prefs) === profileKey,
+              }),
+            ),
       adapter:
         previous?.profileKey === profileKey
           ? previous.adapter
@@ -457,23 +509,32 @@ export function useFeed() {
           // pull-to-refresh still opts into sync via `force`.
           const localOnly =
             contextConfigChanged && !profileChanged && !force;
+          // The phone's own sources are read alongside the server sync, not
+          // after it: two different sets of servers, no reason to queue.
+          const deviceRun = localOnly
+            ? Promise.resolve(null)
+            : syncDeviceSources({ force }).catch(() => null);
           const syncResult = localOnly
             ? ({ status: "skipped" } as const)
             : await active.sync.sync({
                 force,
                 requirePolicySync: true,
+                // Refresh asks for what is new; pagination walks the tail.
+                direction: "head",
                 signal: controller.signal,
               });
+          const deviceSummary = await deviceRun;
           if (controller.signal.aborted || !isCurrent(active, mine)) return;
           if (syncResult.status === "stale") return;
 
           const now = Date.now();
-          let mode = feedModeAt(new Date());
+          let mode = fallbackMode(latest.current.mode);
           let reset = false;
           let invalidatedPostIds: readonly string[] = [];
           let invalidatedAuthorIds: readonly string[] = [];
           if (syncResult.status === "success") {
             mode = syncResult.data.mode;
+            writeServerModeSync(mode, now);
             reset = syncResult.data.invalidations.resetReservoir;
             invalidatedPostIds = syncResult.data.invalidations.postIds;
             invalidatedAuthorIds = syncResult.data.invalidations.authorIds;
@@ -486,6 +547,15 @@ export function useFeed() {
                 syncResult.data.invalidations,
               );
             }
+          }
+
+          // Posts a device source no longer carries leave the screen and every
+          // cup's stored screenful, the same way a server invalidation does.
+          if (deviceSummary && deviceSummary.withdrawn.length > 0) {
+            invalidatedPostIds = [...invalidatedPostIds, ...deviceSummary.withdrawn];
+            patchProfileViewportsSync(viewport, active.profileKey, {
+              postIds: deviceSummary.withdrawn,
+            });
           }
 
           const ranked = await readRankedPage(active, now, mode);
@@ -509,7 +579,22 @@ export function useFeed() {
             !modeChanged &&
             ranked.result.ranked.length === 0 &&
             previous.length > 0;
-          const posts = keepPrevious ? previous : ranked.result.ranked;
+          // Switching to a cup whose unshown posts are all spent: show what it
+          // was showing last time rather than an empty cup (§9.2 切杯保留每杯
+          // shown history).
+          const cupViewport =
+            !reset && contextChanged && ranked.result.ranked.length === 0
+              ? readViewportSync(viewport, active.profileKey, active.cup.id).filter(
+                  (post) =>
+                    new Set(allowedCategoriesAt(mode === "night_snack")).has(post.category) &&
+                    (!post.raw || violentModeOn(active.profileKey)),
+                )
+              : [];
+          const posts = keepPrevious
+            ? previous
+            : ranked.result.ranked.length > 0
+              ? ranked.result.ranked
+              : cupViewport;
 
           if (ranked.result.ranked.length > 0) {
             await markShown(
@@ -550,6 +635,10 @@ export function useFeed() {
             cursor: ranked.hasMore ? LOCAL_CURSOR : null,
             at: lastLoadedAt.current,
             diagnostics: diagnosticsFor(ranked.result),
+            error:
+              syncResult.status === "offline" || syncResult.status === "error"
+                ? errorCodeOf(syncResult.error)
+                : null,
           });
         } catch (error) {
           const active = context.current;
@@ -581,7 +670,12 @@ export function useFeed() {
       const active = await ensureContext();
       if (controller.signal.aborted || !isCurrent(active, mine)) return;
 
-      const syncResult = await active.sync.sync({ signal: controller.signal });
+      const mayAsk =
+        Date.now() - lastPageSyncAt.current >= PAGINATION_SYNC_COOLDOWN_MS;
+      if (mayAsk) lastPageSyncAt.current = Date.now();
+      const syncResult = mayAsk
+        ? await active.sync.sync({ signal: controller.signal })
+        : ({ status: "skipped" } as const);
       if (controller.signal.aborted || !isCurrent(active, mine)) return;
       if (syncResult.status === "stale") return;
 
@@ -611,7 +705,7 @@ export function useFeed() {
       const mode =
         syncResult.status === "success"
           ? syncResult.data.mode
-          : feedModeAt(new Date());
+          : fallbackMode(latest.current.mode);
       const ranked = await readRankedPage(active, now, mode);
       if (controller.signal.aborted || !isCurrent(active, mine)) return;
 
@@ -652,6 +746,7 @@ export function useFeed() {
           cursor,
           at: lastLoadedAt.current,
           diagnostics: diagnosticsFor(ranked.result),
+          error: null,
         });
       } else {
         dispatch({
@@ -681,6 +776,16 @@ export function useFeed() {
     // Mount only. Focus refresh is handled by the screen's useFocusEffect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // §6.2 「進前景：距上次成功同步超過 5 分鐘才背景同步」. A tab focus does not
+  // fire when the app comes back from the background, so this is its own
+  // trigger. `refresh()` owns the cooldown, so this cannot turn into polling.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") void refresh();
+    });
+    return () => subscription.remove();
+  }, [refresh]);
 
   const applyPost = useCallback((post: Post) => {
     dispatch({ type: "post_changed", post });

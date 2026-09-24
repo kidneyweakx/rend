@@ -37,7 +37,7 @@ import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { runSourceNow } from '../fediverse/bootstrap';
 import { operatorSources } from '../fediverse/config';
-import { readSoftware, readSource } from '../fediverse/read';
+import { readSoftware, readSource } from '@repo/core';
 import { badRequest, forbidden, notFound } from '../http';
 import { limitFeedReads, limitSourceProbes } from '../middleware/rate-limit';
 import { optionalSession, requireSession } from '../session';
@@ -197,6 +197,11 @@ sourceRoutes.post(
  * that result came back over the wire and a subscription is a standing
  * instruction to keep fetching. A source that cannot be read is refused with
  * the reason, so nobody ends up with a row in their list that will never fill.
+ *
+ * That one read is also the first round. It used to be read a third time by
+ * the immediate ingest, a moment after this route had read it — three requests
+ * to a stranger's server for one tap, counting the client's probe, on hosts
+ * like matters.town that block bursts. The notes in hand are the same notes.
  */
 sourceRoutes.post(
   '/',
@@ -226,9 +231,12 @@ sourceRoutes.post(
     // First round now rather than in up to fifteen minutes. Uses the standing
     // category, not the requested one — if this source was already registered,
     // that declaration is the one its posts are filed under.
-    c.executionCtx.waitUntil(runSourceNow(c.env, ref, registered.category));
+    c.executionCtx.waitUntil(runSourceNow(c.env, ref, registered.category, read));
 
-    return c.json({ source: toSummary(registered, 0) }, 201);
+    // The real count, not 0: an existing registration already has posts, and
+    // this row is what the list shows until the next refresh.
+    const counts = await countPostsBySource(store, [registered.id]);
+    return c.json({ source: toSummary(registered, counts.get(registered.id) ?? 0) }, 201);
   }
 );
 
@@ -278,9 +286,12 @@ sourceRoutes.get(
     const stored = preset ? null : await getSource(store, id);
     if (!preset && !stored) throw notFound('沒有人訂閱這個來源。');
 
+    // Same query and same exclusions as the list screen's count, so tapping a
+    // row shows the number the row claimed.
+    const postCount = (await countPostsBySource(store, [id])).get(id) ?? 0;
     const summary = stored
-      ? toSummary(stored, 0)
-      : presetSummary(ref, preset?.category ?? 'soft_daily', 0);
+      ? toSummary(stored, postCount)
+      : presetSummary(ref, preset?.category ?? 'soft_daily', postCount);
 
     const { cursor, limit = 20 } = c.req.valid('query');
     const now = Date.now();

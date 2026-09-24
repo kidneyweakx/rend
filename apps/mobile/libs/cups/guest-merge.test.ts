@@ -18,6 +18,10 @@ import {
   mergeGuestInfoSubscriptions,
   planGuestMerge,
 } from "./guest-merge";
+import {
+  addDeviceSourceSync,
+  readDeviceSourcesSync,
+} from "../fediverse/device-sources";
 
 function createStore(initial: Record<string, string> = {}): SyncKeyValueStore {
   const values = new Map(Object.entries(initial));
@@ -182,7 +186,7 @@ describe("explicit guest to account merge", () => {
 
     const moved = await mergeGuestInfoSubscriptions(db, {
       kind: "merged",
-      moved: { avoidRuleCount: 0, cupCount: 1 },
+      moved: { avoidRuleCount: 0, cupCount: 1, deviceSourceCount: 0 },
       sourceProfileKey: guest,
       targetProfileKey: account,
     });
@@ -194,5 +198,28 @@ describe("explicit guest to account merge", () => {
     expect((await readInfoSubscriptions(db, guest)).map((row) => row.cupId)).toEqual([
       "cup-guest",
     ]);
+  });
+
+  test("a guest's phone-side sources are named in the plan and move with the cups", () => {
+    const store = createStore();
+    const guest = guestProfileKey("install-sources");
+    const account = accountProfileKey("u-sources");
+    readCupsSync(store, guest, DEFAULTS);
+    addDeviceSourceSync(store, guest, {
+      source: { kind: "actor", host: "matters.town", user: "hi176" },
+      category: "soft_daily",
+    });
+
+    const plan = planGuestMerge(store, guest, account, DEFAULTS);
+    expect(plan.kind).toBe("ready");
+    if (plan.kind !== "ready") return;
+    expect(plan.sourceLabels).toEqual(["@hi176@matters.town"]);
+
+    const result = executeGuestMerge(store, plan);
+    expect(result.kind).toBe("merged");
+    expect(readDeviceSourcesSync(store, account).map((entry) => entry.id)).toEqual([
+      "actor:matters.town:hi176",
+    ]);
+    expect(readDeviceSourcesSync(store, guest)).toEqual([]);
   });
 });

@@ -37,6 +37,22 @@ export function newPostId(createdAt: number): string {
   return `${inverted.toString().padStart(TS_DIGITS, '0')}-${randomSuffix()}`;
 }
 
+/**
+ * Every post id whose timestamp falls in `[oldest, newest]` sorts inside
+ * `[from, to)`. Lets a time window become a range on an id-keyed index — e.g.
+ * `post_sources_source (source_id, post_id)` — instead of a filter after it.
+ *
+ * `to` ends in `.` because it sorts after the `-` that separates the timestamp
+ * from the random suffix, so every suffix of the oldest timestamp is included.
+ */
+export function postIdRange(oldest: number, newest: number): { from: string; to: string } {
+  const pad = (createdAt: number) =>
+    Math.max(0, TS_SPAN - Math.floor(createdAt))
+      .toString()
+      .padStart(TS_DIGITS, '0');
+  return { from: pad(newest), to: `${pad(oldest)}.` };
+}
+
 export function postIdCreatedAt(postId: string): number | null {
   const match = POST_ID_RE.exec(postId);
   if (!match?.[1]) return null;

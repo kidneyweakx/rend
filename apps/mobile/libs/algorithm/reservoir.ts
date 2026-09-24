@@ -51,12 +51,21 @@ const ID_CHUNK = 100;
 export function deliveryReasonKey(reason: DeliveryReason): string {
   switch (reason.kind) {
     case "following":
-      return `following:${reason.label}`;
+      return `${viaPrefix(reason.via)}following:${reason.label}`;
     case "subscribed_source":
-      return `subscribed_source:${reason.sourceId}`;
+      return `${viaPrefix(reason.via)}subscribed_source:${reason.sourceId}`;
     case "explore":
       return "explore";
   }
+}
+
+/**
+ * Device-fetched supply keys under `device:`, so it groups under no lane in
+ * `countLaneInventory` — see `DeliveryReasonSchema` for why the server's `need`
+ * must not see it.
+ */
+function viaPrefix(via: "device" | undefined): string {
+  return via === "device" ? "device:" : "";
 }
 
 /**
@@ -681,7 +690,11 @@ const POST_KEYED_TABLES = ALGORITHM_TABLES.filter(
     table !== "lane_cursors" &&
     table !== "info_subscriptions" &&
     table !== "rule_embeddings" &&
-    table !== "declined_suggestions",
+    table !== "declined_suggestions" &&
+    // Not keyed by post, or keyed by post on purpose and kept on withdrawal —
+    // see `device_imports` in schema.ts.
+    table !== "device_source_state" &&
+    table !== "device_imports",
 );
 
 interface CandidateRow {

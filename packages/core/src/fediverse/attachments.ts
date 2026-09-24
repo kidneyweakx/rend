@@ -25,7 +25,7 @@
 // `mastodon.ts` reads a client-API `media_attachment`, `outbox.ts` reads an
 // ActivityPub `Document`.
 
-import { MAX_POST_IMAGES, type PostImage } from '@repo/core';
+import { MAX_POST_IMAGES, type PostImage } from '../schemas';
 import { asArray, firstString, safeUrl, typeOf } from './jsonld';
 
 /**

@@ -174,6 +174,34 @@ export async function markIngested(
   ]);
 }
 
-export async function forgetIngested(bucket: R2Bucket, objectId: string): Promise<void> {
-  await bucket.delete(remoteObjectKey(objectId));
+/**
+ * Drop both dedupe markers for a post that is no longer carried.
+ *
+ * Both, not just the object one. The URL marker used to be left behind, and it
+ * is the one that outlives the post in practice: Matters' companion `Note` has
+ * a different id and the same `url`, so the surviving URL marker would answer
+ * "already imported" for a post that no longer exists — and the cron would
+ * never bring it back even after the author restored it.
+ */
+export async function forgetIngested(
+  bucket: R2Bucket,
+  objectId: string,
+  url?: string | null
+): Promise<void> {
+  await forgetIngestedMany(bucket, [{ objectId, url: url ?? null }]);
+}
+
+/** {@link forgetIngested} for many posts, in as few R2 calls as the API allows. */
+export async function forgetIngestedMany(
+  bucket: R2Bucket,
+  refs: readonly { objectId: string; url: string | null }[]
+): Promise<void> {
+  const keys = refs.flatMap(({ objectId, url }) => [
+    remoteObjectKey(objectId),
+    ...(url && url !== objectId ? [remoteUrlKey(url)] : []),
+  ]);
+  // R2 takes at most 1000 keys per call.
+  for (let i = 0; i < keys.length; i += 1000) {
+    await bucket.delete(keys.slice(i, i + 1000));
+  }
 }

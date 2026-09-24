@@ -6,7 +6,7 @@
 // per-source post list cannot drift from the posts themselves.
 
 import { analyzeHeat, sourceId } from '@repo/core';
-import type { SourceRef } from '@repo/core';
+import type { SourceProblem, SourceRef } from '@repo/core';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { deleteAccount } from '../src/account/delete';
 import {
@@ -19,7 +19,9 @@ import {
   type StoredPost,
 } from '../src/storage/posts';
 import {
+  backoffFor,
   countPostsBySource,
+  countSourceBacklog,
   countSubscriptions,
   dueSources,
   forgetSubscriptions,
@@ -35,6 +37,8 @@ import { createUser } from '../src/storage/users';
 import { createFakeStore } from './fake-d1';
 
 const NOW = Date.parse('2026-08-04T06:00:00Z');
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const CAT: SourceRef = { kind: 'tag', host: 'klog.tw', tag: '貓' };
 const MATTY: SourceRef = { kind: 'actor', host: 'matters.town', user: 'hi176' };
 
@@ -221,7 +225,76 @@ describe('scheduling', () => {
   test('honours the per-round budget', async () => {
     await subscribe(store, 'u_a', CAT, 'cat_calories', NOW);
     await subscribe(store, 'u_a', MATTY, 'soft_daily', NOW);
-    expect(await dueSources(store, 1)).toHaveLength(1);
+    expect(await dueSources(store, 1, { now: NOW })).toHaveLength(1);
+  });
+
+  test('takes at most one source per host per round, and the skipped one goes first next time', async () => {
+    const other: SourceRef = { kind: 'actor', host: 'matters.town', user: 'someone' };
+    await subscribe(store, 'u_a', MATTY, 'soft_daily', NOW);
+    await subscribe(store, 'u_a', other, 'soft_daily', NOW);
+    await subscribe(store, 'u_a', CAT, 'cat_calories', NOW);
+
+    const first = await dueSources(store, 10, { now: NOW });
+    expect(first.map((source) => source.ref.host).sort()).toEqual(['klog.tw', 'matters.town']);
+
+    for (const source of first) {
+      await recordSourceRun(store, source.id, { imported: 0, problem: null }, NOW);
+    }
+    const second = await dueSources(store, 10, { now: NOW + 1 });
+    expect(second[0]?.ref.host).toBe('matters.town');
+    expect(second[0]?.id).not.toBe(first.find((s) => s.ref.host === 'matters.town')?.id);
+  });
+
+  test('a busy host passed in by the caller is skipped too', async () => {
+    await subscribe(store, 'u_a', CAT, 'cat_calories', NOW);
+    expect(await dueSources(store, 10, { now: NOW, busyHosts: ['KLOG.tw'] })).toEqual([]);
+  });
+});
+
+describe('backoff', () => {
+  const run = (problem: SourceProblem | null, at: number, failed = problem !== null) =>
+    recordSourceRun(store, sourceId(CAT), { imported: 0, problem, failed }, at);
+
+  beforeEach(async () => {
+    await subscribe(store, 'u_a', CAT, 'cat_calories', NOW);
+  });
+
+  test('a transient failure rests for doubling intervals, capped at six hours', () => {
+    expect(backoffFor('unreachable', 1)).toBe(15 * MINUTE);
+    expect(backoffFor('unreachable', 2)).toBe(30 * MINUTE);
+    expect(backoffFor('unreachable', 3)).toBe(60 * MINUTE);
+    expect(backoffFor('unreachable', 50)).toBe(6 * HOUR);
+  });
+
+  test('a refusal rests for a day, however many times it happened', () => {
+    for (const problem of ['auth_required', 'not_found', 'unsupported'] as const) {
+      expect(backoffFor(problem, 1)).toBe(24 * HOUR);
+    }
+  });
+
+  test('a failing source is not due until its backoff expires', async () => {
+    await run('unreachable', NOW);
+    expect(await dueSources(store, 10, { now: NOW + 14 * MINUTE })).toEqual([]);
+    expect(await dueSources(store, 10, { now: NOW + 15 * MINUTE })).toHaveLength(1);
+
+    await run('unreachable', NOW + 15 * MINUTE);
+    expect(await dueSources(store, 10, { now: NOW + 44 * MINUTE })).toEqual([]);
+    expect(await dueSources(store, 10, { now: NOW + 45 * MINUTE })).toHaveLength(1);
+    expect(await countSourceBacklog(store, NOW + 44 * MINUTE)).toEqual({
+      registered: 1,
+      backingOff: 1,
+    });
+  });
+
+  test('a success — even one that found nothing — resets it', async () => {
+    await run('auth_required', NOW);
+    await run('empty', NOW + 25 * HOUR, false);
+
+    expect((await getSource(store, sourceId(CAT)))?.lastProblem).toBe('empty');
+    expect(await dueSources(store, 10, { now: NOW + 25 * HOUR })).toHaveLength(1);
+    await run('unreachable', NOW + 26 * HOUR);
+    // Counting from one again, not from where the old streak left off.
+    expect(await dueSources(store, 10, { now: NOW + 26 * HOUR + 15 * MINUTE })).toHaveLength(1);
   });
 });
 
