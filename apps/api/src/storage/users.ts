@@ -6,7 +6,12 @@
 // zero-byte flag registry respectively; here they are a unique index and a
 // partial index, with nothing to keep in sync.
 
-import { handleFor } from '@repo/core';
+import {
+  handleFor,
+  isStoredSubscriptionStatus,
+  isSubscriptionEnvironment,
+  type SubscriptionRecord,
+} from '@repo/core';
 import { preferredUsername } from '../fediverse/config';
 import type { Store } from './store';
 
@@ -82,6 +87,53 @@ export async function getUser(store: Store, userId: string): Promise<StoredUser 
     .bind(userId)
     .first<UserRow>();
   return row ? toUser(row) : null;
+}
+
+/** The account, plus the subscription `requireSession` needs to know about. */
+export interface SessionAccount extends StoredUser {
+  subscription: SubscriptionRecord | null;
+}
+
+interface SessionAccountRow extends UserRow {
+  sub_status: string | null;
+  sub_expires_at: number | null;
+  sub_environment: string | null;
+}
+
+/**
+ * A row that does not parse is no subscription, not an error: this runs on
+ * every authenticated request, and a malformed billing row must cost its owner
+ * the paid feature rather than every other feature too.
+ */
+function toSubscription(row: SessionAccountRow): SubscriptionRecord | null {
+  if (!isStoredSubscriptionStatus(row.sub_status)) return null;
+  if (!isSubscriptionEnvironment(row.sub_environment)) return null;
+  if (typeof row.sub_expires_at !== 'number') return null;
+  return { status: row.sub_status, expiresAt: row.sub_expires_at, environment: row.sub_environment };
+}
+
+/**
+ * What `requireSession` reads on every request: `getUser` plus the account's
+ * subscription, in one query.
+ *
+ * A LEFT JOIN rather than a second lookup because the account read is already
+ * paid for — it is how the token epoch gets checked — and the subscription
+ * check is needed on exactly the requests that do that read. Spec §3.7: do not
+ * add a round trip for this.
+ */
+export async function getSessionAccount(
+  store: Store,
+  userId: string
+): Promise<SessionAccount | null> {
+  const row = await store.db
+    .prepare(
+      'SELECT u.id, u.created_at, u.token_epoch, u.violent_mode,' +
+        ' s.status AS sub_status, s.expires_at AS sub_expires_at, s.environment AS sub_environment' +
+        ' FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id WHERE u.id = ?'
+    )
+    .bind(userId)
+    .first<SessionAccountRow>();
+  return row ? { ...toUser(row), subscription: toSubscription(row) } : null;
 }
 
 /**

@@ -112,6 +112,21 @@
       "name": "SOURCES_RATE_LIMITER",
       "namespace_id": "736307",
       "simple": { "limit": 8, "period": 60 }
+    },
+    // 「用 AI 再軟一次」 — only requests that actually try the model. A free
+    // account is already bounded by its monthly quota; a subscriber has no
+    // count, so this is the only ceiling on one account's Gemini spend.
+    {
+      "name": "AI_SOFTEN_RATE_LIMITER",
+      "namespace_id": "736308",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    // 還原購買. Each call is a RevenueCat REST request on xrend's key, whose
+    // rate limit every account on the instance shares.
+    {
+      "name": "SUBSCRIPTION_RATE_LIMITER",
+      "namespace_id": "736309",
+      "simple": { "limit": 4, "period": 60 }
     }
   ],
 
@@ -221,7 +236,18 @@
     // The route itself is written and tested; filling these two in is the whole
     // of turning it on.
     "ANDROID_PACKAGE_NAME": "",
-    "ANDROID_CERT_FINGERPRINTS": ""
+    "ANDROID_CERT_FINGERPRINTS": "",
+
+    // 訂閱（幫忙付水費）: the RevenueCat entitlement id that unlocks AI
+    // softening without a monthly count. Must match the entitlement configured
+    // in the RevenueCat dashboard. The feature itself is switched on by the two
+    // RevenueCat secrets below; without both, /v1/subscription 404s and nobody
+    // is entitled to anything.
+    //
+    // REVENUECAT_ALLOW_SANDBOX is deliberately absent here. Unset means sandbox
+    // (TestFlight) purchases grant nothing, which is the only correct value in
+    // production — a sandbox receipt costs nothing to get.
+    "REVENUECAT_ENTITLEMENT": "water_bill"
   }
 
   // Secrets — never in this file:
@@ -229,7 +255,14 @@
   //   wrangler secret put OPERATOR_TOKEN     (required before real users: without
   //                                           it /v1/operator 404s and automatic
   //                                           hiding has no undo)
-  //   wrangler secret put GEMINI_API_KEY     (optional, enables the Gemini path)
+  //   wrangler secret put GEMINI_API_KEY     (optional, enables the Gemini path
+  //                                           and the 5-a-month free AI quota)
+  //   wrangler secret put REVENUECAT_SECRET_KEY      (optional, together with
+  //   wrangler secret put REVENUECAT_WEBHOOK_SECRET   the next one enables
+  //                                                   subscriptions; the webhook
+  //                                                   secret is the exact
+  //                                                   Authorization header value
+  //                                                   set in RevenueCat)
   // and set AI_GATEWAY_BASE_URL to your Cloudflare AI Gateway google-ai-studio
   // endpoint, e.g.
   //   https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio

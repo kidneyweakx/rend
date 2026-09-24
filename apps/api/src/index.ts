@@ -19,6 +19,7 @@ import { searchRoutes } from './routes/search';
 import { sessionRoutes } from './routes/session';
 import { softenRoutes } from './routes/soften';
 import { sourceRoutes } from './routes/sources';
+import { subscriptionRoutes } from './routes/subscription';
 import { wellKnownRoutes } from './routes/well-known';
 import { topicRoutes } from './routes/topics';
 
@@ -49,6 +50,10 @@ app.route('/v1/moderation', moderationRoutes);
 // 404s entirely without OPERATOR_TOKEN — see routes/operator.ts.
 app.route('/v1/operator', operatorRoutes);
 app.route('/v1/soften', softenRoutes);
+// 訂閱（幫忙付水費）. The webhook in here is secret-authenticated, not session
+// authenticated, and the whole group 404s without RevenueCat configured — see
+// routes/subscription.ts.
+app.route('/v1/subscription', subscriptionRoutes);
 
 // Server-to-server. Mounted at the root because WebFinger's path is fixed by
 // spec, and authenticated by HTTP Signature rather than by session token.

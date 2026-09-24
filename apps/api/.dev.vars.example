@@ -76,7 +76,24 @@ DEV_AUTH_SECRET=local-dev-only
 # ANDROID_PACKAGE_NAME=app.xrend
 # ANDROID_CERT_FINGERPRINTS=AB:CD:EF:...
 
-# Optional — set BOTH to route softening through Gemini Flash. Leave them unset
-# and the deterministic rule softener in @repo/core handles every request.
+# Optional — set BOTH to enable 「用 AI 再軟一次」 through Gemini Flash (with
+# GEMINI_MODEL from wrangler.jsonc). Free accounts get 5 adopted rewrites per
+# Taipei-time month. Leave them unset and the deterministic rule softener in
+# @repo/core handles every request, `useAi` is ignored, and no quota is counted.
 # AI_GATEWAY_BASE_URL=https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio
 # GEMINI_API_KEY=
+
+# Optional — 訂閱（幫忙付水費）through RevenueCat. Set BOTH secrets or neither;
+# with either missing every /v1/subscription route 404s and nobody is entitled.
+#   REVENUECAT_SECRET_KEY      REST API secret key (sk_…), used by
+#                              POST /v1/subscription/refresh (還原購買).
+#   REVENUECAT_WEBHOOK_SECRET  The exact Authorization header value configured
+#                              for the webhook in the RevenueCat dashboard,
+#                              pointed at POST /v1/subscription/notifications.
+#   REVENUECAT_ENTITLEMENT     Defaults to water_bill.
+#   REVENUECAT_ALLOW_SANDBOX   `true` lets sandbox (TestFlight / simulator)
+#                              purchases grant the entitlement. Local and staging
+#                              ONLY — never in production.
+# REVENUECAT_SECRET_KEY=
+# REVENUECAT_WEBHOOK_SECRET=local-revenuecat-webhook
+# REVENUECAT_ALLOW_SANDBOX=true

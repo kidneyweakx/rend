@@ -1,8 +1,13 @@
 // The seam where Gemini Flash lands.
 //
-// Today `softenerFor()` returns the deterministic rule softener from @repo/core.
-// When AI_GATEWAY_BASE_URL and GEMINI_API_KEY are both set it returns the Gemini
-// Flash softener instead, routed through Cloudflare AI Gateway.
+// `softenerFor()` returns the deterministic rule softener from @repo/core unless
+// AI_GATEWAY_BASE_URL, GEMINI_API_KEY and GEMINI_MODEL are all set, in which
+// case it returns the Gemini Flash softener, routed through Cloudflare AI
+// Gateway and metered by an `AiAllowance`.
+//
+// Only `POST /v1/soften` with `useAi` calls it (spec §3.3: AI is a button, not
+// automatic). Publishing runs `rulesSoftener`, or adopts a rewrite this file
+// already produced via the soften token — it never calls the model itself.
 //
 // Three rules hold for either implementation, and the Gemini path is written to
 // obey them rather than being trusted to:
@@ -32,10 +37,54 @@ const rulesSoftener: Softener = {
 };
 
 /**
+ * The paid resource, as `softenerFor` sees it. spec.md §3.2.
+ *
+ * Two steps rather than one because the table in §3.2 is about *adoption*:
+ * whether a call may be attempted is asked before spending a model call, but
+ * the allowance is only spent once a rewrite has passed `acceptModelRewrite`.
+ * A calm draft, a gateway failure and a rejected rewrite all cost nothing.
+ */
+export interface AiAllowance {
+  /** May one more rewrite be attempted? Asked only for a draft worth cooling. */
+  canSpend(): Promise<boolean>;
+  /**
+   * Record one adopted rewrite. `false` means the allowance ran out in between
+   * — a concurrent request took the last one — and the rewrite must not be used.
+   */
+  spend(): Promise<boolean>;
+}
+
+interface GeminiConfig {
+  base: string;
+  apiKey: string;
+  model: string;
+}
+
+function geminiConfig(env: Env): GeminiConfig | null {
+  const base = env.AI_GATEWAY_BASE_URL;
+  const apiKey = env.GEMINI_API_KEY;
+  const model = env.GEMINI_MODEL;
+  return base && apiKey && model ? { base, apiKey, model } : null;
+}
+
+/**
+ * Whether this instance has AI softening at all. False ⇒ `useAi` is inert, no
+ * quota is read or written, and the app is told there is no button to draw —
+ * no feature, rather than a broken one.
+ */
+export function aiConfigured(env: Env): boolean {
+  return geminiConfig(env) !== null;
+}
+
+/**
  * Accept the model's rewrite only if it is a genuine improvement on the rules
  * output. Anything else and we keep the rules result.
+ *
+ * Also re-run on a soften token's text at publish time. The token proves this
+ * Worker produced it; re-checking costs nothing and means a lexicon change
+ * between the button and the publish cannot let a now-hotter text through.
  */
-function acceptModelRewrite(baseline: SoftenResult, rewritten: string): SoftenResult | null {
+export function acceptModelRewrite(baseline: SoftenResult, rewritten: string): SoftenResult | null {
   const text = rewritten.trim();
   if (!text || text.length > POST_MAX_LENGTH) return null;
 
@@ -57,27 +106,35 @@ function acceptModelRewrite(baseline: SoftenResult, rewritten: string): SoftenRe
   };
 }
 
-export function softenerFor(env: Env): Softener {
-  const base = env.AI_GATEWAY_BASE_URL;
-  const apiKey = env.GEMINI_API_KEY;
-  const model = env.GEMINI_MODEL;
-
-  if (!base || !apiKey || !model) return rulesSoftener;
+export function softenerFor(env: Env, allowance: AiAllowance): Softener {
+  const config = geminiConfig(env);
+  // No Gemini ⇒ the allowance is never consulted, so no quota row is read or
+  // written (invariant B5).
+  if (!config) return rulesSoftener;
 
   return {
     async soften(text) {
       const baseline = softenWithRules(text);
-      // Nothing to cool down — do not spend a model call on it.
+      // Nothing to cool down — do not spend a model call on it, or the quota.
       if (baseline.heat.level === 'calm') return baseline;
+      if (!(await allowance.canSpend())) return baseline;
 
+      let rewritten: string | null;
       try {
-        const rewritten = await geminiRewrite({ base, apiKey, model, text });
-        if (!rewritten) return baseline;
-        return acceptModelRewrite(baseline, rewritten) ?? baseline;
+        rewritten = await geminiRewrite({ ...config, text });
       } catch {
-        // The gateway being down must never block posting.
+        // The gateway being down must never block posting, and is not charged.
         return baseline;
       }
+      if (!rewritten) return baseline;
+
+      const accepted = acceptModelRewrite(baseline, rewritten);
+      // Rejected: the author gets the rules version, exactly as if they had no
+      // quota — so charging for it would be charging for nothing.
+      if (!accepted) return baseline;
+      // Lost the race for the last one: the rules result, uncharged.
+      if (!(await allowance.spend())) return baseline;
+      return accepted;
     },
   };
 }

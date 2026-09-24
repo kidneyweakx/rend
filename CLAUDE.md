@@ -17,8 +17,8 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 
 | Path | Purpose |
 |------|---------|
-| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
-| `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`subscription.ts`（訂閱狀態與 AI 額度）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口（含額度與 soften token），`src/billing/` 是 RevenueCat，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
 | `apps/api/migrations/` | D1 schema。**唯一的 source of truth** —— 測試用的 `__tests__/fake-d1.ts` 直接讀這裡的 `.sql` 跑進 `bun:sqlite`，所以 schema 跟程式漂開會直接紅 |
 | `apps/mobile/` | Expo Router App |
 | `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
@@ -74,6 +74,14 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
    三件事不要拆掉：**指數沒有「關掉」**（30 分鐘已經是最鬆的，我們不自己蓋逃生門）；**水豚是 `Modal` 不是畫面內的 overlay**（浮動 tab bar 是 navigator 畫的，畫面內的 overlay 會讓「找找看」還在一根手指之外）；**App 進背景時計時要停**（`pauseGrind`／`resumeGrind`）—— 不停的話指數設 1 分鐘時，每次回到 App 水豚都已經在等你了，而那是一句關於你沒做過的事的謊。
 
 還有一條寫在 `src/rank/recommend.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看「軟度」和「新鮮度」，剩下的是分類與作者的輪替。
+
+訂閱制之後多了一個誘因：**留住訂閱者**，而留存的標準做法就是拉高使用時間 —— 那正好是 `grind.ts` 在對抗的東西。趁還沒有錢的時候先寫死（`spec.md` §4）：
+
+> **訂閱轉換率和留存率不是產品決策的訊號。**
+> 不要因為訂閱者留存低就放寬水豚，不要因為 AI 降溫用得少就讓規則引擎變爛，
+> 不要因為某個分類的訂閱轉換高就給它更多曝光。
+
+另一條護欄（D1 是索引、R2 是內容、feed 零次 R2 讀取）在上面〈儲存分層〉。
 
 ### 話題（`packages/core/topics.ts`）
 
@@ -342,6 +350,11 @@ bun run ios
 | 同一篇文章出現兩次 | Matters 一篇會發 `Article` 加一個給 Threads 的 companion `Note`，id 不同 `url` 相同。`dedupeByUrl` 挑 `Article`（**不是挑比較長的 —— companion 反而比較長**），跨輪則靠 `fediverse/urls/` 那個 marker |
 | 訂閱畫面晚上變很空 | 那是宵夜模式，`SourcePostsResponse.mode` 會是 `night_snack` |
 | 連結帳號的路由 404 | `MASTODON_LINK_REDIRECT_URI` 沒設 |
+| `/v1/subscription` 全部 404 | `REVENUECAT_SECRET_KEY` 和 `REVENUECAT_WEBHOOK_SECRET` 要**兩個都設** |
+| 「用 AI 再軟一次」按鈕沒出現 | `POST /v1/soften` 回應沒有 `quota` = 這個 instance 沒設 Gemini（三個變數少一個）。那是「沒有這個功能」，不是 bug |
+| TestFlight 買了訂閱卻沒權益 | 那是 SANDBOX。production 本來就不開；staging 才設 `REVENUECAT_ALLOW_SANDBOX=true` |
+| 按了 AI 發出去卻是規則版 | `softenToken` 沒驗過：超過 15 分鐘、草稿改過一個字、或別的帳號的 token。發文照樣成功，`softenedBy` 誠實寫 `rules` |
+| 訂閱者的熱貼文還是 422 | 那是設計（不變式 B3）。門檻看的是**原文**的熱度，付錢買的是改寫品質，不是通過門檻 |
 | App 變紅色 | 暴力模式開著。設定 →「暴力模式」關掉 |
 | 開了暴力模式但沒有沒降溫的貼文 | 要等下一輪 cron。舊的那些當初就被擋掉了，不會回溯補進來 |
 | 沒開暴力模式卻看到沒降溫的貼文 | `includeRaw` 漏傳了，或公開 detail read 沒用 `publicView` 再檢查 `posts.raw`。這是最嚴重的那種 bug |
@@ -556,7 +569,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 ## Gemini Flash
 
-`apps/api/src/ai/softener.ts` 是接口。`AI_GATEWAY_BASE_URL` + `GEMINI_API_KEY` + `GEMINI_MODEL` 三個都設好，降溫就會走 Cloudflare AI Gateway 打 Gemini Flash；少一個就用 `@repo/core` 的規則引擎。
+`apps/api/src/ai/softener.ts` 是接口。`AI_GATEWAY_BASE_URL` + `GEMINI_API_KEY` + `GEMINI_MODEL` 三個都設好，`POST /v1/soften` 帶 `useAi: true` 才會走 Cloudflare AI Gateway 打 Gemini Flash；少一個就只有 `@repo/core` 的規則引擎，`useAi` 無效、額度不動。**發文路徑從來不呼叫模型** —— 見下面〈訂閱〉。
 
 不管接哪一個，三件事不變：
 
@@ -565,3 +578,27 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 3. **`engine` 誠實回報實際用了哪一個。** 見 rule 8。
 
 要換成 AI 排序的話，`recommend()` 已經是純函式了，同樣的輸入輸出形狀中間塞模型就好 — 但先讀一次上面那條「互動數不是排序訊號」再決定。
+
+## 訂閱（幫忙付水費）（`routes/subscription.ts`、`billing/revenuecat.ts`、`ai/quota.ts`、`ai/soften-token.ts`）
+
+唯一收費的東西是 AI 降溫，因為它是唯一每次使用都真的花錢的功能。**不賣**的清單（買曝光、繞過降溫器、解除宵夜、關掉水豚、徽章、廣告）在 `spec.md` §3.1，改之前先重讀那兩個檢查題。
+
+**AI 降溫是一顆按鈕，不是自動的。** 即時預覽永遠是本機規則引擎。按「用 AI 再軟一次」→ `POST /v1/soften { useAi: true }` 跑模型，採用的話回 `engine: 'gemini-flash'` 加一個 `token`；發文帶 `softenToken`，伺服器驗 HMAC 後**直接採用那段字，不再呼叫一次模型**。所以預覽跟存下來的字可證明相同，而且一篇貼文最多一次模型呼叫。
+
+- **發文路徑不呼叫模型。** 沒 token 或 token 沒驗過就是規則引擎，`softenedBy` 照實寫。token 驗不過**不是錯誤** —— 15 分鐘過期就讓人丟掉草稿不合理，假裝是 AI 版又是 rule 8。
+- **token 綁 userId、原文、改寫、到期時間**（`xrend-soften-v1.<userId>.<sha256(原文)>.<sha256(改寫)>.<exp>`，用 `SESSION_SECRET`）。改寫本身放在 token 裡，所以 `CreatePostInput` 只多一個欄位。前綴是跟 session token 的 domain separation，不要拿掉。
+- **「算了啦」在 token 之前。** `POST /v1/posts` 先用規則引擎算**原文**的熱度，`hot` 就 422，根本不看 token。付錢買的是改寫品質，不是通過門檻（不變式 B3，`ai-softening.test.ts` 用一個真的簽過、改寫完全平靜的 token 釘死）。
+- **額度只在改寫被採用時才扣。** calm 不呼叫、gateway 掛掉、`acceptModelRewrite` 退回都不扣 —— 退回時使用者拿到的就是規則版，為那個收費是收假的錢。扣額度是一句帶 `WHERE used < limit` 的 upsert，搶最後一次的兩個請求只有一個拿得到改寫，另一個拿規則版。
+- **每月 5 次，台北時間月界，沒有重設 job**：`ai_quota.period` 是 key，換月就是換一列。訂閱者不計次也不寫列。
+- **沒設 Gemini 就沒有這個功能**：`useAi` 無效、`ai_quota` 一列都不寫、soften 回應沒有 `quota`（app 靠這個決定不畫按鈕）。免費額度**不**依賴 RevenueCat。
+
+**RevenueCat 關在籠子裡**（理由在 `spec.md` §3.5）：
+
+- **權益一律由 session 的 userId 解析。** 沒有任何 input schema 有「我是訂閱者」的欄位；`refresh` 不收 body，永遠問 session 自己的 `app_user_id`。App 拿到 session 立刻 `Purchases.logIn(userId)`，不要讓 RevenueCat 自己配匿名 id。
+- **訂閱狀態的讀取是免費的。** `requireSession` 本來就每個請求讀帳號列（為了 `tokenEpoch`），`getSessionAccount()` 在同一句 `users LEFT JOIN subscriptions` 帶出來放進 `c.var.subscription`。**不要為了訂閱檢查再加一次 round trip** —— `feed-candidates-route.test.ts` 數 statement 數把它釘死。
+- **存的是店家說的，給不給是讀的時候算的**（`effectiveSubscription()`）。過了 `expires_at` 就是 expired，即使 EXPIRATION webhook 從沒來；`SANDBOX` 沒設 `REVENUECAT_ALLOW_SANDBOX=true` 就是 `none`。**production 絕對不要設那個變數**，sandbox 收據不用錢。
+- **Webhook 用常數時間比對 `Authorization`**（`REVENUECAT_WEBHOOK_SECRET`，裸值或 `Bearer` 都收）。缺、錯、空字串一律 401。不處理的事件（別的 entitlement、`TEST`、不認識的帳號）回 200，因為 RevenueCat 會重送非 2xx。
+- **`TRANSFER` 先刪舊帳號那一列再寫新的。** `original_txn_id` 是 UNIQUE —— 反過來做就是 constraint violation，新帳號永遠拿不到、沒人用的舊帳號還掛著。舊帳號這邊沒列可搬時，改問 REST API 新的擁有者有什麼。
+- **Webhook 會亂序。** upsert 只在事件時間戳不比現有的舊時才覆寫。
+- **Webhook 不是唯一真相。** `POST /v1/subscription/refresh`（還原購買）直接打 REST。問不到回 502，**不要**當成「沒有訂閱」把人取消掉。REST 說某筆交易屬於這個帳號時，其他還握著它的帳號那列會被刪掉 —— 那是一個掉了 webhook 的 TRANSFER。
+- **沒設 `REVENUECAT_SECRET_KEY` + `REVENUECAT_WEBHOOK_SECRET` 就整組 404**，而且沒有人有權益，即使 D1 裡還留著列。

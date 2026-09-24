@@ -22,6 +22,7 @@ import { deleteActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
 import { deliverToFollowers } from '../fediverse/deliver';
 import { badRequest, notFound, unauthorized } from '../http';
+import { constantTimeEqual } from '../secrets';
 import { isPostId } from '../storage/keys';
 import { listReportsFor, deleteReportsFor, type ReportDetail } from '../storage/moderation';
 import {
@@ -35,24 +36,6 @@ import {
 import { validate } from './validate';
 
 export const operatorRoutes = new Hono<AppBindings>();
-
-const encoder = new TextEncoder();
-
-/**
- * Compare without leaking where the first difference is.
- *
- * Runs over the longer of the two so a short guess does not return faster than
- * a nearly-right one.
- */
-function constantTimeEqual(a: string, b: string): boolean {
-  const left = encoder.encode(a);
-  const right = encoder.encode(b);
-  let diff = left.length ^ right.length;
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
-  }
-  return diff === 0;
-}
 
 const requireOperator = createMiddleware<AppBindings>(async (c, next) => {
   const expected = c.env.OPERATOR_TOKEN?.trim();

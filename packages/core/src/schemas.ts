@@ -10,6 +10,7 @@ import { AuthMethodSchema } from './auth';
 import { POST_CATEGORIES } from './categories';
 import { REACTION_KINDS } from './reactions';
 import { SOURCE_KINDS } from './sources';
+import { SOFTEN_TOKEN_MAX_LENGTH, SUBSCRIPTION_STATUSES } from './subscription';
 import { MAX_TOPICS_PER_POST, TOPIC_MAX_LENGTH } from './topics';
 
 /** Long enough for a thought, short enough that nobody writes a manifesto. */
@@ -216,6 +217,18 @@ export const CreatePostInputSchema = v.object({
    * setting that quietly keeps mirroring you somewhere.
    */
   crossPostTo: v.optional(v.pipe(v.array(v.string()), v.maxLength(4)), []),
+  /**
+   * The token `POST /v1/soften` handed back with an AI rewrite of this exact
+   * `text`. With it, the server stores that rewrite instead of running the
+   * rules softener — without calling the model a second time, so the post is
+   * provably the preview (spec §3.3).
+   *
+   * Only ever an upgrade of the rewrite, never of the gate: a draft that is
+   * `hot` is 422 with or without one. A token that does not verify, has
+   * expired, or was minted for different text is ignored and the post is
+   * cooled by the rules — and `softenedBy` says `rules`.
+   */
+  softenToken: v.optional(v.pipe(v.string(), v.maxLength(SOFTEN_TOKEN_MAX_LENGTH))),
 });
 
 export const ReactInputSchema = v.object({
@@ -232,6 +245,16 @@ export const SoftenInputSchema = v.object({
    * UI and shows up as the stored post not matching what was previewed.
    */
   text: v.pipe(v.string(), v.trim(), v.maxLength(POST_MAX_LENGTH)),
+  /**
+   * 「用 AI 再軟一次」. Off by default: the live preview is the local rules
+   * engine, and a model call is something the author asks for, once, by
+   * pressing the button — not something typing quietly spends (spec §3.3).
+   *
+   * Inert when the instance has no Gemini configured, and falls back to the
+   * rules result when this month's free quota is gone. `engine` in the
+   * response is what actually ran.
+   */
+  useAi: v.optional(v.boolean(), false),
 });
 
 export const FeedQuerySchema = v.object({
@@ -931,6 +954,60 @@ export const CrossPostResultSchema = v.object({
   url: v.nullable(v.string()),
 });
 
+/* ── 訂閱（幫忙付水費）──────────────────────────────────────────────────────── */
+
+/**
+ * The server's answer, never the client's. There is deliberately no field on
+ * any *input* schema that says whether the caller is a subscriber — see
+ * invariant B7.
+ */
+export const SubscriptionStatusSchema = v.picklist(SUBSCRIPTION_STATUSES);
+
+export const AiQuotaSchema = v.object({
+  /** Null for a subscriber — there is no count to show, and the app shows none. */
+  limit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  used: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  remaining: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  /** Start of the next Taipei-time month. There is no reset job; it is a new row. */
+  resetsAt: v.pipe(v.number(), v.integer()),
+});
+
+/** `GET /v1/subscription`. */
+export const SubscriptionStateSchema = v.object({
+  status: SubscriptionStatusSchema,
+  expiresAt: v.nullable(v.pipe(v.number(), v.integer())),
+  /**
+   * Null when this instance has no AI softening at all. That is "the feature
+   * does not exist here", not "you have zero left" — the button should not be
+   * drawn rather than drawn disabled.
+   */
+  aiQuota: v.nullable(AiQuotaSchema),
+});
+
+/** `POST /v1/subscription/refresh` — 還原購買, and recovery from a lost webhook. */
+export const SubscriptionRefreshResponseSchema = v.object({
+  status: SubscriptionStatusSchema,
+  expiresAt: v.nullable(v.pipe(v.number(), v.integer())),
+});
+
+/**
+ * `POST /v1/soften`. A `SoftenResult` plus the two things the AI button needs.
+ */
+export const SoftenResponseSchema = v.object({
+  ...SoftenResultSchema.entries,
+  /**
+   * Present only when `engine` is `gemini-flash`. Send it back as
+   * `CreatePostInput.softenToken` to publish exactly this text. A rules result
+   * needs none: publishing recomputes the same thing.
+   */
+  token: v.optional(v.string()),
+  /**
+   * Present only when this instance has AI softening. Absent ⇒ hide the button.
+   * Reflects any quota this very call spent.
+   */
+  quota: v.optional(AiQuotaSchema),
+});
+
 export const ErrorResponseSchema = v.object({
   error: v.object({
     code: v.string(),
@@ -981,4 +1058,8 @@ export type CompleteLinkInput = v.InferOutput<typeof CompleteLinkInputSchema>;
 export type CrossPostResult = v.InferOutput<typeof CrossPostResultSchema>;
 export type DirectoryServer = v.InferOutput<typeof DirectoryServerSchema>;
 export type DirectoryResponse = v.InferOutput<typeof DirectoryResponseSchema>;
+export type AiQuota = v.InferOutput<typeof AiQuotaSchema>;
+export type SubscriptionState = v.InferOutput<typeof SubscriptionStateSchema>;
+export type SubscriptionRefreshResponse = v.InferOutput<typeof SubscriptionRefreshResponseSchema>;
+export type SoftenResponse = v.InferOutput<typeof SoftenResponseSchema>;
 export type ErrorResponse = v.InferOutput<typeof ErrorResponseSchema>;

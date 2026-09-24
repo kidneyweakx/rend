@@ -13,7 +13,8 @@ import {
 import type { AuthoredPostsResponse } from '@repo/core';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import { softenerFor } from '../ai/softener';
+import { verifySoftenToken } from '../ai/soften-token';
+import { acceptModelRewrite, rulesSoftener } from '../ai/softener';
 import type { AppBindings } from '../env';
 import { deleteActivity, noteActivity } from '../fediverse/actor';
 import { fediverseConfig } from '../fediverse/config';
@@ -84,6 +85,12 @@ postRoutes.use('*', requireSession);
  * The draft is cooled here, not on the device. The app previews the same result
  * by calling the same `soften()` locally, but the stored text is whatever the
  * server computed — a patched client cannot publish an uncooled post.
+ *
+ * With a `softenToken` from `POST /v1/soften`, the stored text is the AI rewrite
+ * that token vouches for — adopted as-is, with no second model call. Without
+ * one, or with one that does not verify for this account and this exact draft,
+ * it is the rules engine. The model is never called from here: AI softening is
+ * a button the author pressed, not something publishing does on its own.
  */
 postRoutes.post('/', limitPostWrites, validate('json', CreatePostInputSchema), async (c) => {
   const input = c.req.valid('json');
@@ -103,12 +110,31 @@ postRoutes.post('/', limitPostWrites, validate('json', CreatePostInputSchema), a
     }
   }
 
-  const result = await softenerFor(c.env).soften(input.text);
+  const baseline = await rulesSoftener.soften(input.text);
 
   // 「算了啦」: a draft this hot has no publish path at all.
-  if (result.heat.level === 'hot') {
+  //
+  // Checked on the *original* text's heat, before any token is even looked at.
+  // A subscriber's AI rewrite of a hot draft may well read calm — it does not
+  // matter. What is paid for is the quality of a rewrite, never passage through
+  // this gate (spec §3.7, invariant B3).
+  if (baseline.heat.level === 'hot') {
     throw tooHot('這篇太容易吵起來了，按「算了啦」吧。');
   }
+
+  // A token that does not verify is not an error: the post is cooled by the
+  // rules, and `softenedBy` says `rules`. Refusing would lose the draft over an
+  // expired 15-minute window; pretending would be rule 8.
+  const adopted = input.softenToken
+    ? await verifySoftenToken(
+        c.env.SESSION_SECRET,
+        c.var.userId,
+        input.text,
+        input.softenToken,
+        now.getTime()
+      )
+    : null;
+  const result = (adopted !== null && acceptModelRewrite(baseline, adopted)) || baseline;
 
   // Tags are validated again here — the composer already did it, but a tag is a
   // permanent label and the client is not the authority on what is calm.

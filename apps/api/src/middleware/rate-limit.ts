@@ -14,6 +14,8 @@ type RateLimitBinding = keyof Pick<
   | 'AUTH_RATE_LIMITER'
   | 'FEED_RATE_LIMITER'
   | 'SOURCES_RATE_LIMITER'
+  | 'AI_SOFTEN_RATE_LIMITER'
+  | 'SUBSCRIPTION_RATE_LIMITER'
 >;
 type KeyFor = (c: Context<AppBindings>) => string | null;
 
@@ -95,6 +97,27 @@ export const limitFeedReads = withViewerLimit('FEED_RATE_LIMITER');
  * convenient way to point traffic at somebody else's server.
  */
 export const limitSourceProbes = withAuthenticatedLimit('SOURCES_RATE_LIMITER');
+
+/**
+ * 還原購買. Every call is a request to RevenueCat's REST API on xrend's key, and
+ * that key's rate limit is shared by every account on the instance.
+ */
+export const limitSubscriptionRefresh = withAuthenticatedLimit('SUBSCRIPTION_RATE_LIMITER');
+
+/**
+ * 「用 AI 再軟一次」, for a request that is actually going to try the model.
+ *
+ * Not a middleware, because whether a soften request is an AI one is in the
+ * body: the same route also serves plain rules results, which cost nothing and
+ * must not share this budget. A subscriber has no monthly count, so this is the
+ * only ceiling on how many model calls one account can make.
+ */
+export async function limitAiSoften(c: Context<AppBindings>): Promise<void> {
+  const limiter = c.env.AI_SOFTEN_RATE_LIMITER;
+  if (!limiter) return;
+  const { success } = await limiter.limit({ key: c.var.userId });
+  if (!success) throw rateLimited(MESSAGE);
+}
 
 /**
  * Authentication has no verified account id until a ceremony succeeds, so the

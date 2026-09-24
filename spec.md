@@ -682,12 +682,30 @@ UI 一律走 `components/themed/`，字串一律 `useT()`（rules 1–11）。
 > topics、reports、sources/subscriptions、linked accounts/OAuth、followers 一併列為 A3/A7；
 > 只有 Phase 3 明列的完整物件繼續留在 R2。
 | **A✓** | **量測一次，回填 §2.7** | **驗收條件 1–4** |
-| B1 | `subscriptions` + `ai_quota` schema、`GET /v1/subscription` | |
-| B2 | `softenerFor` 接額度、`POST /v1/soften` 的 token | 不變式 B1、B4、B5 |
-| B3 | 發文路徑吃 token | 不變式 B2、B3 |
-| B4 | RevenueCat webhook + `refresh` 對帳 | 不變式 B6、B8 |
+| ~~B1~~ ✅ | `subscriptions` + `ai_quota` schema、`GET /v1/subscription` | 訂閱狀態搭 session 讀帳號那一次（`LEFT JOIN`），不加 round trip |
+| ~~B2~~ ✅ | `softenerFor` 接額度、`POST /v1/soften` 的 token | 不變式 B1、B4、B5 |
+| ~~B3~~ ✅ | 發文路徑吃 token | 不變式 B2、B3 |
+| ~~B4~~ ✅ | RevenueCat webhook + `refresh` 對帳 | 不變式 B6、B7、B8、B9 |
 | B5 | App 的訂閱畫面與 compose 按鈕 | rules 1–11 |
-| B6 | 護欄寫進 CLAUDE.md | |
+| ~~B6~~ ✅ | 護欄寫進 CLAUDE.md | |
+
+> **B1–B4 實作時定下來、上面沒寫死的事**（B5 要照這個接）：
+>
+> - **Token 的線上形式**是 `<exp>.<base64url(改寫)>.<base64url(HMAC)>` —— 改寫放在 token 裡，所以
+>   `CreatePostInput` 只多 `softenToken` 一個欄位。HMAC 的字串前面多一個 `xrend-soften-v1.`，
+>   跟用同一把 `SESSION_SECRET` 的 session token 做 domain separation。
+> - **只有 `engine === 'gemini-flash'` 才發 token。** 規則版不需要：發文本來就會算出一樣的東西。
+> - **發文路徑不再呼叫模型。** 沒 token／token 驗不過（過期、草稿改過、別的帳號）就是規則版，
+>   回 201 而不是錯誤，`softenedBy` 照實寫 `rules`。
+> - **`POST /v1/soften` 的 `quota` 只在有 Gemini 時出現**，app 用它決定要不要畫按鈕。
+>   `GET /v1/subscription` 的 `aiQuota` 在沒 Gemini 時是 `null`；訂閱者的 `limit`／`remaining` 是 `null`（不顯示次數）。
+> - **免費額度不依賴 RevenueCat。** 有 Gemini 沒 RevenueCat 的 instance 一樣每人每月 5 次，
+>   只是 `/v1/subscription` 404、沒東西可買。
+> - **`status` 多一個 `none`**（從沒訂過）。過期判斷在讀的時候做，漏掉的 EXPIRATION 不會變成免費的一個月。
+> - **「production」怎麼認**：新增 `REVENUECAT_ALLOW_SANDBOX`，沒設（production 的唯一正確值）
+>   SANDBOX 就是 `none`；staging／本機才設 `true`，不然 TestFlight 根本測不了。
+> - **REFUND**：RevenueCat 實際上把退款送成 `CANCELLATION` + `cancel_reason: CUSTOMER_SUPPORT`，
+>   兩種寫法都當 `revoked`。一般的 `CANCELLATION`（關掉自動續訂）付到哪天就 active 到哪天。
 
 **A✓ 是一道閘。** 成本沒有實際量測到位之前不要開始 B —— B 的意義本來就建立在
 「A 之後每個新使用者的邊際成本接近零」上面。

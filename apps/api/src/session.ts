@@ -24,17 +24,18 @@ import type { Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { AppBindings } from './env';
 import { unauthorized } from './http';
-import { getUser } from './storage/users';
+import { getSessionAccount } from './storage/users';
 
 const encoder = new TextEncoder();
 
-function base64UrlEncode(bytes: ArrayBuffer): string {
+/** Shared with `ai/soften-token.ts`, the other HMAC this Worker issues. */
+export function base64UrlEncode(bytes: ArrayBuffer): string {
   let binary = '';
   for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function base64UrlDecode(value: string): Uint8Array | null {
+export function base64UrlDecode(value: string): Uint8Array | null {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/');
   try {
     const binary = atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, '='));
@@ -44,7 +45,7 @@ function base64UrlDecode(value: string): Uint8Array | null {
   }
 }
 
-async function keyFor(secret: string): Promise<CryptoKey> {
+export async function keyFor(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
@@ -123,8 +124,8 @@ function bearerFrom(header: string | undefined): string | null {
  * the file for why that cost is on reads too.
  */
 async function authenticate(c: Context<AppBindings>, token: string): Promise<string> {
-  // Also sets `violentMode` from the record it already has to read — see the
-  // note on that variable in env.ts.
+  // Also sets `violentMode` and `subscription` from the record it already has
+  // to read — see the notes on those variables in env.ts.
   const secret = c.env.SESSION_SECRET;
   if (!secret) {
     throw new Error('SESSION_SECRET is not configured — run `wrangler secret put SESSION_SECRET`.');
@@ -133,7 +134,7 @@ async function authenticate(c: Context<AppBindings>, token: string): Promise<str
   const claims = await verifyToken(secret, token);
   if (!claims) throw unauthorized('This session token did not verify.');
 
-  const user = await getUser(storeFor(c.env), claims.userId);
+  const user = await getSessionAccount(storeFor(c.env), claims.userId);
   // Deleting an account cannot invalidate a stateless HMAC, so without this
   // someone who kept their token could keep posting after asking to be deleted.
   if (!user) throw unauthorized('This account no longer exists.');
@@ -143,6 +144,7 @@ async function authenticate(c: Context<AppBindings>, token: string): Promise<str
   }
 
   c.set('violentMode', user.violentMode === true);
+  c.set('subscription', user.subscription);
   return claims.userId;
 }
 
@@ -178,6 +180,7 @@ export const optionalSession = createMiddleware<AppBindings>(async (c, next) => 
     // undefined, so the read paths cannot accidentally treat "no claim" as
     // "unset, therefore allowed".
     c.set('violentMode', false);
+    c.set('subscription', null);
     await next();
     return;
   }

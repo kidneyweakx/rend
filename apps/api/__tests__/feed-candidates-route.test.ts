@@ -464,7 +464,11 @@ describe('POST /v1/feed/candidates', () => {
     expect(response.status).toBe(200);
     const statements = store.observations.sql();
     expect(statements).toHaveLength(3);
-    expect(statements.filter((sql) => sql.includes('FROM users WHERE id = ?'))).toHaveLength(1);
+    // The session's account read also carries the subscription (spec §3.7):
+    // a LEFT JOIN on this one statement, not a fourth.
+    expect(
+      statements.filter((sql) => sql.includes('FROM users u LEFT JOIN subscriptions s'))
+    ).toHaveLength(1);
     expect(statements.filter((sql) => sql.includes('candidate-supply-query'))).toHaveLength(1);
     expect(statements.filter((sql) => sql.includes('GROUP BY p.id'))).toHaveLength(1);
     expect(store.observations.r2Operations()).toBe(0);

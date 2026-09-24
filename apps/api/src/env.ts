@@ -1,3 +1,5 @@
+import type { SubscriptionRecord } from '@repo/core';
+
 export interface Env {
   /**
    * Post bodies and everything else that is only ever read back whole. Key
@@ -27,6 +29,10 @@ export interface Env {
   FEED_RATE_LIMITER?: RateLimit;
   /** Probing and subscribing to a 聯邦來源 — outbound requests to a host the caller picks. */
   SOURCES_RATE_LIMITER?: RateLimit;
+  /** 「用 AI 再軟一次」. A subscriber has no monthly count, so this is their only ceiling. */
+  AI_SOFTEN_RATE_LIMITER?: RateLimit;
+  /** 還原購買 — each call is a request to RevenueCat's REST API on our key. */
+  SUBSCRIPTION_RATE_LIMITER?: RateLimit;
 
   /** HMAC key for anonymous session tokens. `wrangler secret put SESSION_SECRET`. */
   SESSION_SECRET: string;
@@ -149,6 +155,40 @@ export interface Env {
    * `wrangler secret put OPERATOR_TOKEN`. Long and random — it is a password.
    */
   OPERATOR_TOKEN?: string;
+
+  /**
+   * RevenueCat REST API secret key (`sk_…`), for `POST /v1/subscription/refresh`
+   * — 還原購買, and the recovery path when a webhook was lost.
+   *
+   * This and `REVENUECAT_WEBHOOK_SECRET` together turn subscriptions on. Either
+   * absent ⇒ every `/v1/subscription` route 404s, same as federation, passkeys
+   * and the operator routes, and nobody is entitled to anything. The free AI
+   * quota does not depend on these — it only needs Gemini.
+   *
+   * `wrangler secret put REVENUECAT_SECRET_KEY`.
+   */
+  REVENUECAT_SECRET_KEY?: string;
+
+  /**
+   * The exact `Authorization` header value RevenueCat is configured to send to
+   * `POST /v1/subscription/notifications`. Compared in constant time. Without
+   * this check anyone could POST "this account subscribed".
+   *
+   * `wrangler secret put REVENUECAT_WEBHOOK_SECRET`. Long and random.
+   */
+  REVENUECAT_WEBHOOK_SECRET?: string;
+
+  /** The RevenueCat entitlement id that means 幫忙付水費. Defaults to `water_bill`. */
+  REVENUECAT_ENTITLEMENT?: string;
+
+  /**
+   * `true` ⇒ SANDBOX purchases grant the entitlement. For local development and
+   * a TestFlight-facing staging instance only.
+   *
+   * Never set this in production. A sandbox receipt costs nothing to obtain, so
+   * honouring one there is giving the paid feature away (invariant B6).
+   */
+  REVENUECAT_ALLOW_SANDBOX?: string;
 }
 
 export interface AppBindings {
@@ -176,5 +216,15 @@ export interface AppBindings {
      * never asked.
      */
     violentMode: boolean;
+    /**
+     * The account's stored subscription, or `null` for none (and for a guest).
+     *
+     * Set by both session middlewares from the same account read — a LEFT JOIN
+     * on the query that already fetches `tokenEpoch` — so checking it costs no
+     * extra round trip (spec §3.7). This is the raw record; what it grants right
+     * now is `subscriptionFor()`'s answer, which also applies expiry and the
+     * sandbox rule.
+     */
+    subscription: SubscriptionRecord | null;
   };
 }
