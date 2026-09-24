@@ -7,6 +7,7 @@ import { routeAccess } from '../libs/auth/route-access';
 import { useGuest } from '../libs/auth/use-guest';
 import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
+import { useRevenueCatIdentity } from '../libs/subscription/revenuecat';
 import { GuestMergePrompt } from '../components/cups/GuestMergePrompt';
 
 /**
@@ -41,6 +42,11 @@ function RootNavigator() {
   // ungated becomes a candidate initial route, which is how a first launch
   // once opened onto the server directory. See `route-access.ts`.
   const access = routeAccess({ signedIn: session !== null, guest });
+  // RevenueCat's app_user_id *is* the xrend userId (spec §3.5). Here, because
+  // this is the one place that sees every way a session starts or ends —
+  // sign-in, sign-out, the 401 handler, account deletion. A guest never
+  // configures the SDK, so no anonymous store id is minted for them.
+  useRevenueCatIdentity(session?.userId ?? null);
 
   return (
     <>

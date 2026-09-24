@@ -140,4 +140,21 @@ export async function apiRequest<TSchema extends v.GenericSchema>(
   return parsed.output;
 }
 
+/**
+ * For route groups the server 404s *as a whole* when the instance has not
+ * configured them — federation, passkeys, 訂閱. There, 404 is not an error to
+ * draw: it is "this feature does not exist here", and the caller hides the UI.
+ *
+ * Only use this on a route whose 404 can mean nothing else. Every other error
+ * still throws, so an outage is never mistaken for an absent feature.
+ */
+export async function featureAbsentOn404<T>(request: Promise<T>): Promise<T | null> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export { BASE_URL };

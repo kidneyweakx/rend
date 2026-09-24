@@ -50,6 +50,18 @@ export const CACHE_KEYS = {
   draft: 'compose.draft.v1',
   draftCategory: 'compose.draft.category.v1',
   draftTopics: 'compose.draft.topics.v1',
+  /**
+   * The last `GET /v1/subscription` answer, tagged with the account it was
+   * for — or `state: null` when the instance 404'd (sells nothing). Only a
+   * snapshot for the first frame; the server is asked again on every visit.
+   */
+  subscription: 'subscription.state.v1',
+  /**
+   * This month's AI quota as the server last reported it, tagged with the
+   * account, or `quota: null` when the instance has no AI softening. Lets the
+   * compose screen draw 「用 AI 再軟一次」 on its first frame.
+   */
+  aiQuota: 'subscription.aiQuota.v1',
 } as const;
 
 /**

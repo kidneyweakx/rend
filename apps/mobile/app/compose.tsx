@@ -1,14 +1,14 @@
 import {
+  AI_QUOTA_TIMEZONE,
   POST_MAX_LENGTH,
   allowedCategoriesAt,
   isNightSnackTime,
   soften,
   type PostCategory,
-  type SoftenResult,
 } from '@repo/core';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -31,17 +31,18 @@ import {
 import { Radius, Spacing, Typography, bottomPad } from '../constants/DesignSystem';
 import { useTheme } from '../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../libs/api/client';
-import { createPost, softenDraft } from '../libs/api/xrend';
+import { createPost } from '../libs/api/xrend';
+import { useSession } from '../libs/auth/use-session';
 import { readFeedSync } from '../libs/feed/feed-cache';
 import { invalidateFeed } from '../libs/feed/use-feed';
-import { useT, type TranslationKey } from '../libs/i18n';
+import { formatDate } from '../libs/format';
+import { useI18n, useT, type TranslationKey } from '../libs/i18n';
 import { cache, readJson, readString, writeJson, writeString } from '../libs/storage';
 import { CACHE_KEYS } from '../libs/storage/keys';
 import * as v from 'valibot';
 import { TopicInput } from '../components/compose/TopicInput';
-
-/** How long after the last keystroke we ask the server for a better rewrite. */
-const SERVER_SOFTEN_DEBOUNCE_MS = 450;
+import { aiButtonState } from '../libs/subscription/ai-rewrite';
+import { useAiRewrite } from '../libs/subscription/use-ai-rewrite';
 
 /** A stored draft from an older build could be anything; validate it back in. */
 const DraftTopicsSchema = v.array(v.string());
@@ -51,6 +52,8 @@ export default function ComposeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
+  const { language } = useI18n();
+  const session = useSession();
 
   // Drafts survive a dismissed modal — MMKV is synchronous, so this is just a
   // read in the initialiser rather than a loading state.
@@ -70,7 +73,6 @@ export default function ComposeScreen() {
   // Never restored from the draft cache. A draft that comes back tomorrow
   // should not still be armed to publish somewhere else.
   const [crossPostTo, setCrossPostTo] = useState<string[]>([]);
-  const [serverResult, setServerResult] = useState<SoftenResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<ApiErrorCode | null>(null);
   const [celebrating, setCelebrating] = useState(false);
@@ -91,15 +93,37 @@ export default function ComposeScreen() {
   // makes the preview trustworthy: it is not an approximation of the result.
   const local = useMemo(() => soften(draft), [draft]);
 
-  // The server only *upgrades* this — when Gemini Flash is configured its
-  // rewrite lands here and replaces the rule output. Until then the two match.
-  const preview = serverResult?.original === draft ? serverResult : local;
+  // 「用 AI 再軟一次」 (spec §3.3). The live preview above stays the rules
+  // engine; an AI rewrite replaces it only after the author presses the button,
+  // only for the exact draft it was made from, and it is exactly the text the
+  // server will store — the token sent with the post vouches for it.
+  const ai = useAiRewrite(draft, session?.userId ?? null);
+  const preview = ai.rewrite
+    ? { text: ai.rewrite.text, changes: ai.rewrite.changes, engine: 'gemini-flash' as const }
+    : local;
 
   const trimmed = draft.trim();
   const remaining = POST_MAX_LENGTH - draft.length;
+  // The gate reads the *original* draft's heat, never a rewrite's — exactly
+  // like the server (invariant B3). An AI rewrite cannot turn 「算了啦」 into
+  // a publish button.
   const isHot = local.heat.level === 'hot';
   const canPublish = trimmed.length > 0 && remaining >= 0 && !isHot;
   const categoryBlocked = !allowed.includes(category);
+  const aiButton = aiButtonState({
+    quota: ai.state.quota,
+    heatLevel: local.heat.level,
+    hasText: trimmed.length > 0,
+    overLimit: remaining < 0,
+    applied: ai.rewrite !== null,
+    now: Date.now(),
+  });
+
+  const changeDraft = (next: string) => {
+    setDraft(next);
+    // Any edit drops an AI rewrite: its token covers the exact text.
+    ai.edited(next);
+  };
 
   useEffect(() => {
     writeString(cache, CACHE_KEYS.draft, draft || null);
@@ -113,42 +137,27 @@ export default function ComposeScreen() {
     writeJson(cache, CACHE_KEYS.draftTopics, topics);
   }, [topics]);
 
-  const inFlight = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    // Nothing to cool down, or nothing typed — do not spend a request.
-    if (!trimmed || local.heat.level === 'calm') {
-      setServerResult(null);
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      inFlight.current?.abort();
-      const controller = new AbortController();
-      inFlight.current = controller;
-
-      softenDraft(draft, controller.signal)
-        .then((result) => {
-          if (!controller.signal.aborted) setServerResult(result);
-        })
-        // Offline is fine: the local result is already on screen and is what the
-        // server would have produced anyway with the rules softener.
-        .catch(() => undefined);
-    }, SERVER_SOFTEN_DEBOUNCE_MS);
-
-    return () => {
-      clearTimeout(timer);
-      inFlight.current?.abort();
-    };
-  }, [draft, trimmed, local.heat.level]);
-
   const publish = async () => {
     if (!canPublish || submitting) return;
+    // An AI preview whose token has lapsed would publish as rules under an AI
+    // label. The hook has already flipped the preview back; let the author see
+    // what will actually be stored before it goes.
+    const ticket = ai.tokenForPublish();
+    if (ticket.kind === 'expired') return;
+
     setSubmitting(true);
     setError(null);
 
     try {
-      await createPost({ text: draft, category, keepOriginal: true, topics, crossPostTo });
+      await createPost({
+        text: draft,
+        category,
+        keepOriginal: true,
+        topics,
+        crossPostTo,
+        ...(ticket.kind === 'token' ? { softenToken: ticket.token } : {}),
+      });
+      ai.reset();
       writeString(cache, CACHE_KEYS.draft, null);
       setTopics([]);
       // Deliberately reset: cross-posting is a decision per post, not a mode.
@@ -165,7 +174,7 @@ export default function ComposeScreen() {
   /** 「算了啦」 — the draft is discarded here and never sent anywhere. */
   const giveUp = () => {
     setDraft('');
-    setServerResult(null);
+    ai.reset();
     writeString(cache, CACHE_KEYS.draft, null);
     setCelebrating(true);
   };
@@ -189,7 +198,7 @@ export default function ComposeScreen() {
         keyboardShouldPersistTaps="handled">
         <TextInput
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={changeDraft}
           placeholder={t('compose.placeholder')}
           placeholderTextColor={theme.text.tertiary}
           multiline
@@ -208,7 +217,7 @@ export default function ComposeScreen() {
 
         {trimmed.length > 0 ? <HeatMeter heat={local.heat} /> : null}
 
-        {preview.changes.length > 0 ? (
+        {ai.rewrite || preview.changes.length > 0 ? (
           <ThemedSurface variant="sunken" padded style={styles.preview}>
             <View style={styles.previewHeader}>
               <ThemedText variant="titleSmall">{t('compose.cooled.title')}</ThemedText>
@@ -218,6 +227,42 @@ export default function ComposeScreen() {
             </View>
             <ThemedText variant="bodyMedium">{preview.text}</ThemedText>
           </ThemedSurface>
+        ) : null}
+
+        {aiButton.kind !== 'hidden' ? (
+          <View style={styles.aiBlock}>
+            <ThemedButton
+              variant="secondary"
+              label={
+                aiButton.kind === 'ready' && aiButton.remaining !== null
+                  ? t('compose.ai.buttonWithCount', { count: aiButton.remaining })
+                  : t('compose.ai.button')
+              }
+              onPress={ai.request}
+              loading={ai.pending}
+              // Out of free softens: drawn, disabled, and explained. Publishing
+              // is untouched — the rules preview above is what goes out.
+              disabled={aiButton.kind === 'exhausted'}
+              fullWidth
+            />
+            {aiButton.kind === 'exhausted' ? (
+              <ThemedText variant="captionSmall" tone="tertiary">
+                {t('compose.ai.exhausted', {
+                  date: formatDate(aiButton.resetsAt, language, AI_QUOTA_TIMEZONE),
+                })}
+              </ThemedText>
+            ) : null}
+          </View>
+        ) : null}
+
+        {ai.rewrite ? (
+          <ThemedText variant="captionSmall" tone="tertiary">
+            {t('compose.ai.applied')}
+          </ThemedText>
+        ) : ai.state.notice ? (
+          <ThemedText variant="captionSmall" tone="secondary">
+            {t(`compose.ai.notice.${ai.state.notice}`)}
+          </ThemedText>
         ) : null}
 
         {isHot ? (
@@ -271,7 +316,9 @@ export default function ComposeScreen() {
             size="lg"
             fullWidth
             loading={submitting}
-            disabled={!canPublish || categoryBlocked}
+            // Not while an AI rewrite is on its way: pressing publish then
+            // would send the rules version the author just asked to replace.
+            disabled={!canPublish || categoryBlocked || ai.pending}
           />
         )}
       </View>
@@ -324,6 +371,9 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   categoryBlock: {
+    gap: Spacing.xs,
+  },
+  aiBlock: {
     gap: Spacing.xs,
   },
   actions: {

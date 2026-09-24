@@ -686,7 +686,7 @@ UI 一律走 `components/themed/`，字串一律 `useT()`（rules 1–11）。
 | ~~B2~~ ✅ | `softenerFor` 接額度、`POST /v1/soften` 的 token | 不變式 B1、B4、B5 |
 | ~~B3~~ ✅ | 發文路徑吃 token | 不變式 B2、B3 |
 | ~~B4~~ ✅ | RevenueCat webhook + `refresh` 對帳 | 不變式 B6、B7、B8、B9 |
-| B5 | App 的訂閱畫面與 compose 按鈕 | rules 1–11 |
+| ~~B5~~ ✅ | App 的訂閱畫面與 compose 按鈕 | rules 1–11 |
 | ~~B6~~ ✅ | 護欄寫進 CLAUDE.md | |
 
 > **B1–B4 實作時定下來、上面沒寫死的事**（B5 要照這個接）：
@@ -706,6 +706,19 @@ UI 一律走 `components/themed/`，字串一律 `useT()`（rules 1–11）。
 >   SANDBOX 就是 `none`；staging／本機才設 `true`，不然 TestFlight 根本測不了。
 > - **REFUND**：RevenueCat 實際上把退款送成 `CANCELLATION` + `cancel_reason: CUSTOMER_SUPPORT`，
 >   兩種寫法都當 `revoked`。一般的 `CANCELLATION`（關掉自動續訂）付到哪天就 active 到哪天。
+>
+> **B5 實作時定下來的事**（`apps/mobile/libs/subscription/`）：
+>
+> - **按鈕只給 `warm`。** `hot` 草稿一樣只有「算了啦」—— 伺服器對 hot 草稿照樣會跑模型、扣額度，
+>   但那篇永遠發不出去，所以 app 不畫這顆按鈕。
+> - **App 怎麼知道有沒有 AI**：compose 開啟時送一次 `POST /v1/soften { text: '' }`（不帶 `useAi`，
+>   不花額度、不送草稿），看回應有沒有 `quota`。上一次的答案存 MMKV，第一幀就畫得出來。
+> - **token 在客戶端提早 30 秒視為過期。** 發布時過期就不發，預覽換回規則版並說明，讓作者看過再按一次 ——
+>   不然會是「畫面寫 AI、存下來是規則」。
+> - **這個站有 RevenueCat 但沒有 Gemini 時不賣。** 唯一在賣的東西不存在，收錢就是收假的錢。
+> - RevenueCat 用 `configure({ appUserID })` 一開始就帶 userId，之後換帳號才 `logIn`；訪客從不 configure。
+>   登出時 `logOut()` 會讓 SDK 自己換一個匿名 id —— 那是它 API 的行為，但買東西前一定先確認
+>   SDK 的 id 等於 session 的 userId，對不上就不賣。
 
 **A✓ 是一道閘。** 成本沒有實際量測到位之前不要開始 B —— B 的意義本來就建立在
 「A 之後每個新使用者的邊際成本接近零」上面。

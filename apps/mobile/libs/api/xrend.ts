@@ -14,10 +14,12 @@ import {
   StartLinkResponseSchema,
   ReportResultSchema,
   SearchResponseSchema,
-  SoftenResultSchema,
+  SoftenResponseSchema,
   SourcePostsResponseSchema,
   SourceProbeResponseSchema,
   SubscribeResponseSchema,
+  SubscriptionRefreshResponseSchema,
+  SubscriptionStateSchema,
   SubscriptionsResponseSchema,
   TopicDirectoryResponseSchema,
   ViolentModeResponseSchema,
@@ -38,17 +40,19 @@ import {
   type ReportReason,
   type ReportResult,
   type SearchResponse,
-  type SoftenResult,
+  type SoftenResponse,
   type SourcePostsResponse,
   type SourceProbeResponse,
   type SourceRef,
   type SourceSummary,
+  type SubscriptionRefreshResponse,
+  type SubscriptionState,
   type SubscriptionsResponse,
   type TopicDirectoryResponse,
   type ViolentModeResponse,
 } from "@repo/core";
 import * as v from "valibot";
-import { apiRequest } from "./client";
+import { apiRequest, featureAbsentOn404 } from "./client";
 import { optionalToken as guestToken, requireToken as token } from "./session";
 
 export interface FetchFeedOptions {
@@ -242,23 +246,72 @@ export async function search(
 }
 
 /**
- * Ask the server what it would store for this draft.
+ * `POST /v1/soften`.
  *
- * The compose screen has already rendered the local result by the time this
- * resolves — this only upgrades the preview when the server has a better
- * softener (i.e. Gemini Flash) than the rules the device just ran.
+ * Without `useAi` this is the rules result — exactly what the compose screen
+ * already computed locally with the same `@repo/core` function, and what
+ * publishing will store. The one thing the device cannot compute is `quota`:
+ * present only when the instance has AI softening, which is how the compose
+ * screen knows whether to draw 「用 AI 再軟一次」 at all.
+ *
+ * With `useAi` — the button, pressed — the server runs the model once. An
+ * adopted rewrite comes back as `engine: 'gemini-flash'` with a `token`; send
+ * that as `CreatePostInput.softenToken` to publish exactly this text. Anything
+ * short of adoption is the rules result, labelled `rules`, and uncharged.
  */
 export async function softenDraft(
   text: string,
-  signal?: AbortSignal,
-): Promise<SoftenResult> {
+  { useAi = false, signal }: { useAi?: boolean; signal?: AbortSignal } = {},
+): Promise<SoftenResponse> {
   return apiRequest("/v1/soften", {
     method: "POST",
-    body: { text },
+    body: { text, useAi },
     token: token(),
-    schema: SoftenResultSchema,
+    schema: SoftenResponseSchema,
     signal,
   });
+}
+
+/* ── 訂閱（幫忙付水費）──────────────────────────────────────────────────────── */
+
+/**
+ * `GET /v1/subscription` — status and this month's AI quota.
+ *
+ * `null` means the instance sells nothing: the whole route group 404s when
+ * RevenueCat is not configured, and that is an absent feature, not an error.
+ * The free AI quota still exists on such an instance — `softenDraft` reports it.
+ */
+export async function fetchSubscriptionState(
+  signal?: AbortSignal,
+): Promise<SubscriptionState | null> {
+  return featureAbsentOn404(
+    apiRequest("/v1/subscription", {
+      token: token(),
+      schema: SubscriptionStateSchema,
+      signal,
+    }),
+  );
+}
+
+/**
+ * `POST /v1/subscription/refresh` — 還原購買, and what runs after a purchase.
+ *
+ * The server asks RevenueCat about *the session's own* account and answers.
+ * That answer is the only one the app shows: whatever the store SDK believes
+ * locally is never the authority (invariant B7). No body on purpose — there is
+ * nothing to say about who we are that the session does not already say.
+ *
+ * `null` ⇒ the feature is absent (404). A RevenueCat outage is a 502 and
+ * throws, so "could not ask" is never rendered as "you have nothing".
+ */
+export async function refreshSubscription(): Promise<SubscriptionRefreshResponse | null> {
+  return featureAbsentOn404(
+    apiRequest("/v1/subscription/refresh", {
+      method: "POST",
+      token: token(),
+      schema: SubscriptionRefreshResponseSchema,
+    }),
+  );
 }
 
 /* ── 聯邦訂閱 ─────────────────────────────────────────────────────────────── */

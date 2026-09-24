@@ -14,6 +14,9 @@ import { useTheme } from '../../context/ThemeContext';
 import { useSession } from '../../libs/auth/use-session';
 import { useI18n, useT } from '../../libs/i18n';
 import { useCapybaraIndex, useShowOriginals } from '../../libs/prefs';
+import { isEntitledStatus } from '../../libs/subscription/purchase-options';
+import { useKnownSubscription } from '../../libs/subscription/store';
+import { useSubscriptionProbe } from '../../libs/subscription/sync';
 
 export default function SettingsScreen() {
   const t = useT();
@@ -27,6 +30,12 @@ export default function SettingsScreen() {
   // session is read synchronously from MMKV. No loading state to get wrong.
   const account = useSession();
   const version = Constants.expoConfig?.version;
+
+  // 幫忙付水費 only exists where the server says it does: the row stays hidden
+  // until `GET /v1/subscription` has answered for this account, and for good
+  // if the instance 404'd. An instance that sells nothing shows no storefront.
+  useSubscriptionProbe(account?.userId ?? null);
+  const subscription = useKnownSubscription(account?.userId ?? null);
 
   return (
     <ScrollView
@@ -106,6 +115,21 @@ export default function SettingsScreen() {
           value={t('violent.future')}
           onPress={() => router.push('/settings/violent')}
           hidden={!account}
+        />
+      </SettingsSection>
+
+      <SettingsSection title={t('subscription.title')}>
+        <SettingsRow
+          icon="heart-outline"
+          label={t('subscription.title')}
+          description={t('subscription.subtitle')}
+          value={
+            subscription.kind === 'known' && isEntitledStatus(subscription.state.status)
+              ? t('subscription.row.subscribed')
+              : undefined
+          }
+          onPress={() => router.push('/settings/subscription')}
+          hidden={!account || subscription.kind !== 'known'}
         />
       </SettingsSection>
 
