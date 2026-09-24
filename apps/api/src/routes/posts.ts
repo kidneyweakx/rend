@@ -191,15 +191,33 @@ postRoutes.get('/mine', validate('query', MinePageWireSchema), async (c) => {
   return c.json(body);
 });
 
+/**
+ * `GET /v1/posts/:id`
+ *
+ * A detail read goes through the same public-view check as every list: hidden,
+ * raw (unless this account turned 暴力模式 on) and blocked authors are a 404.
+ * Reading by id used to skip it, which made the id the one way around all
+ * three — a raw post was a link away from an account that never opted in.
+ *
+ * The author is the exception, for their own hidden post only: 「我的貼文」 is
+ * where they reach it, and a detail tap from there must not say it vanished.
+ */
 postRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
   if (!isPostId(id)) throw badRequest('That is not a post id.');
+  const store = storeFor(c.env);
 
-  const post = await getPost(storeFor(c.env), id);
-  if (!post) throw notFound('這篇貼文已經飄走了。');
+  const [visible] = await getPostsForViewer(store, [id], c.var.userId, {
+    publicView: true,
+    includeRaw: c.var.violentMode,
+  });
+  if (visible) return c.json(toWirePost(visible.post, visible.reactions));
 
-  const reactions = await readReactions(storeFor(c.env), id, c.var.userId);
-  return c.json(toWirePost(post, reactions));
+  const own = await getPost(store, id);
+  if (!own || own.authorId !== c.var.userId) throw notFound('這篇貼文已經飄走了。');
+
+  const reactions = await readReactions(store, id, c.var.userId);
+  return c.json(toWirePost(own, reactions));
 });
 
 postRoutes.delete('/:id', async (c) => {

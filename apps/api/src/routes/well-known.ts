@@ -59,6 +59,43 @@ wellKnownRoutes.get('/.well-known/apple-app-site-association', (c) => {
 });
 
 /**
+ * `GET /.well-known/api-catalog` — RFC 9727, for agents looking for the API.
+ *
+ * Always on: unlike the two files above it asserts nothing about another
+ * party, only where this host's own documentation lives. Built from the request
+ * origin rather than a configured domain so workers.dev and xrend.app each
+ * describe themselves, the same way the rest of the Worker answers on both.
+ *
+ * There is no `service-desc`. xrend has no OpenAPI document, and linking a
+ * machine-readable description that does not exist — or one generated to look
+ * complete — is the rule-8 kind of answer. `service-doc` points at the page the
+ * website builds from the same list of routes a person reads.
+ */
+wellKnownRoutes.get('/.well-known/api-catalog', (c) => {
+  const origin = new URL(c.req.url).origin;
+  const linkset = {
+    linkset: [
+      {
+        anchor: `${origin}/v1/`,
+        'service-doc': [
+          { href: `${origin}/developers`, type: 'text/html' },
+          { href: `${origin}/developers.md`, type: 'text/markdown' },
+        ],
+        status: [{ href: `${origin}/health`, type: 'application/json' }],
+      },
+    ],
+  };
+
+  return new Response(JSON.stringify(linkset), {
+    headers: {
+      'content-type': 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"',
+      'cache-control': 'public, max-age=3600',
+      link: `<${origin}/.well-known/api-catalog>; rel="api-catalog"`,
+    },
+  });
+});
+
+/**
  * `GET /.well-known/assetlinks.json` — the Android half.
  *
  * `delegate_permission/common.get_login_creds` is the one that authorises
