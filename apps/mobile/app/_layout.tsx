@@ -58,6 +58,10 @@ function RootNavigator() {
             name="benchmark/embedding"
             options={{ title: t('benchmark.embedding.title') }}
           />
+          {/* The Local Info Inbox (§15.2). Local-only, so a guest has one too —
+              but behind the tabs guard, never a candidate initial route. */}
+          <Stack.Screen name="inbox/index" options={{ title: t('inbox.title') }} />
+          <Stack.Screen name="inbox/[postId]" options={{ title: t('inbox.title') }} />
         </Stack.Protected>
 
         {/* Composing needs an account, so the route does not exist without one.

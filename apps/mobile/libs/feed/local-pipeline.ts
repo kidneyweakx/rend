@@ -8,9 +8,11 @@ import {
   type FeedMode,
   type HardFilterReason,
   type Post,
+  type RankInput,
   type Similarity,
 } from "@repo/core";
 import type { ReservoirEntry } from "../algorithm/types";
+import { explainBatch, type PostExplanation } from "./explain";
 import {
   cosineSimilarity,
   type EmbeddingAdapter,
@@ -52,6 +54,11 @@ export interface LocalPipelineOptions {
     Partial<Pick<EmbeddingAdapter, "embedRules">>;
   limit?: number;
   semanticAvoidThreshold?: number;
+  /**
+   * Build a 「為什麼看到這篇」 diagnostic for each returned post (§14.2).
+   * Off by default: the cup preview never shows one, and it costs a pass.
+   */
+  explain?: boolean;
 }
 
 export interface LocalPipelineResult {
@@ -62,6 +69,8 @@ export interface LocalPipelineResult {
   scoringVersion: typeof SCORING_VERSION;
   semanticActive: boolean;
   suspendedSemanticAvoids: AvoidRule[];
+  /** Keyed by post id, for returned posts only. Empty unless `explain` was set. */
+  explanations: Map<string, PostExplanation>;
 }
 
 interface SemanticRuleInput {
@@ -257,16 +266,27 @@ async function readSemanticStage(
     };
   }
 
+  // Memoised: core reads the whole batch per rule for avoids, again for
+  // toppings, and the diagnostics read it once more per explained post. The
+  // vectors do not change within one pipeline run, so neither does a cosine.
+  const cosines = new Map<string, number | null>();
   const similarity: Similarity = (postId, ruleId) => {
+    const key = `${ruleId}\u0000${postId}`;
+    const cached = cosines.get(key);
+    if (cached !== undefined) return cached;
     const postEmbedding = postEmbeddings.get(postId);
     const ruleEmbedding = ruleEmbeddings.get(ruleId);
-    if (!postEmbedding || !ruleEmbedding) return null;
-    try {
-      return cosineSimilarity(postEmbedding, ruleEmbedding);
-    } catch {
-      // Core treats a null reading as an unavailable rule for the whole batch.
-      return null;
+    let value: number | null = null;
+    if (postEmbedding && ruleEmbedding) {
+      try {
+        value = cosineSimilarity(postEmbedding, ruleEmbedding);
+      } catch {
+        // Core treats a null reading as an unavailable rule for the whole batch.
+        value = null;
+      }
     }
+    cosines.set(key, value);
+    return value;
   };
 
   return {
@@ -325,7 +345,7 @@ export async function runLocalPipeline(
     semanticRules(cup, avoids),
     options.embeddingAdapter,
   );
-  const ranked = rankCupDetailed({
+  const rankInput: RankInput = {
     candidates,
     recipe: {
       sweetness: cup.sweetness,
@@ -343,15 +363,32 @@ export async function runLocalPipeline(
         ? options.semanticAvoidThreshold
         : undefined,
     similarity: stage.similarity,
-  });
+  };
+  const ranked = rankCupDetailed(rankInput);
 
   const arrangedPosts = ranked.ranked.flatMap((candidate) => {
     const post = postsById.get(candidate.id);
     return post ? [post] : [];
   });
+  const returned = limited(arrangedPosts, options.limit);
+
+  let explanations = new Map<string, PostExplanation>();
+  if (options.explain && returned.length > 0) {
+    const returnedIds = new Set(returned.map((post) => post.id));
+    explanations = explainBatch(
+      rankInput,
+      ranked.ranked.filter((candidate) => returnedIds.has(candidate.id)),
+      {
+        cup,
+        fallbackReason:
+          stage.fallback.kind === "rules" ? stage.fallback.reason : null,
+        modelVersion: stage.modelVersion,
+      },
+    );
+  }
 
   return {
-    ranked: limited(arrangedPosts, options.limit),
+    ranked: returned,
     dropped: [
       ...modeDropped,
       ...ranked.dropped.map(({ candidate, reason }) => ({
@@ -364,5 +401,6 @@ export async function runLocalPipeline(
     scoringVersion: SCORING_VERSION,
     semanticActive: ranked.semanticActive,
     suspendedSemanticAvoids: ranked.suspendedSemanticAvoids,
+    explanations,
   };
 }

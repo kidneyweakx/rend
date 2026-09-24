@@ -51,6 +51,11 @@ import {
 import { useCupPreview } from "../../libs/cups/preview";
 import type { CupPreviewState } from "../../libs/cups/preview";
 import { FeedModelFallback } from "../feed/FeedStates";
+import { SettingsSwitchRow } from "../settings/SettingsList";
+import {
+  infoSubscriptionKey,
+  useInfoSubscriptions,
+} from "../../libs/inbox/react";
 import { CupVisual } from "./CupVisual";
 import { CupSwitcher } from "./CupSwitcher";
 import { CupNameSheet } from "./CupNameSheet";
@@ -130,6 +135,7 @@ export function CupEditor({
     useState<ReplacementRequest | null>(null);
   const [renameVisible, setRenameVisible] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const info = useInfoSubscriptions(profileKey);
 
   useEffect(() => {
     const saved = readRecipeDraftSync(cache, profileKey, cup.id);
@@ -405,6 +411,10 @@ export function CupEditor({
                   entering={sectionEntering(reducedMotion, index * 35)}
                 >
                   <ToppingBall
+                    infoOn={
+                      info.state.kind === "ready" &&
+                      info.state.keys.has(infoSubscriptionKey(cup.id, topping.id))
+                    }
                     label={topping.label}
                     onPress={() => setEditingToppingId(topping.id)}
                     strengthLabel={t(
@@ -507,6 +517,13 @@ export function CupEditor({
       />
 
       <ToppingEditSheet
+        info={toppingInfoState(info.state, cup, editingTopping)}
+        onToggleInfo={(enabled) => {
+          if (!editingTopping) return;
+          void info
+            .toggle(cupsState, cup.id, editingTopping.id, enabled)
+            .catch(() => undefined);
+        }}
         onCancel={() => setEditingToppingId(null)}
         onRemove={removeSelectedTopping}
         onStrengthChange={(strength) => {
@@ -658,15 +675,18 @@ function ChoiceOption({
 }
 
 function ToppingBall({
+  infoOn,
   label,
   onPress,
   strengthLabel,
 }: {
+  infoOn: boolean;
   label: string;
   onPress: () => void;
   strengthLabel: string;
 }) {
   const { theme } = useTheme();
+  const t = useT();
   const scale = useSharedValue(1);
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -675,7 +695,9 @@ function ToppingBall({
   return (
     <Animated.View style={animatedStyle}>
       <Pressable
-        accessibilityLabel={`${label}, ${strengthLabel}`}
+        accessibilityLabel={[label, strengthLabel, infoOn ? t("cups.topping.info.on") : null]
+          .filter(Boolean)
+          .join(", ")}
         accessibilityRole="button"
         onPress={onPress}
         onPressIn={() => {
@@ -693,9 +715,38 @@ function ToppingBall({
         >
           {label}
         </ThemedText>
+        {infoOn ? (
+          <Ionicons
+            name="notifications"
+            size={12}
+            color={theme.text.secondary}
+            style={styles.ballBell}
+          />
+        ) : null}
       </Pressable>
     </Animated.View>
   );
+}
+
+type ToppingInfoState =
+  | { kind: "loading" | "error" | "needs_apply" }
+  | { kind: "ready"; on: boolean };
+
+/**
+ * §7.5: only a topping in the cup's *applied* recipe can have a bell. One that
+ * exists only in the draft says so rather than offering a switch that would
+ * point at nothing if the draft is never applied.
+ */
+function toppingInfoState(
+  state: ReturnType<typeof useInfoSubscriptions>["state"],
+  cup: Cup,
+  topping: Topping | undefined,
+): ToppingInfoState {
+  if (!topping || !cup.toppings.some((item) => item.id === topping.id)) {
+    return { kind: "needs_apply" };
+  }
+  if (state.kind !== "ready") return { kind: state.kind };
+  return { kind: "ready", on: state.keys.has(infoSubscriptionKey(cup.id, topping.id)) };
 }
 
 function Preview({ preview }: { preview: CupPreviewState }) {
@@ -962,13 +1013,17 @@ function KindButton({
 }
 
 function ToppingEditSheet({
+  info,
   onCancel,
   onRemove,
   onStrengthChange,
+  onToggleInfo,
   t,
   theme,
   topping,
 }: {
+  info: ToppingInfoState;
+  onToggleInfo: (enabled: boolean) => void;
   onCancel: () => void;
   onRemove: () => void;
   onStrengthChange: (strength: ToppingStrength) => void;
@@ -1005,6 +1060,22 @@ function ToppingEditSheet({
               />
             ))}
           </View>
+          {/* Not part of the recipe: toggling never touches the draft or the
+              revision (§7.5), so it takes effect immediately. */}
+          <SettingsSwitchRow
+            icon="notifications-outline"
+            label={t("cups.topping.info")}
+            description={
+              info.kind === "needs_apply"
+                ? t("cups.topping.info.needsApply")
+                : info.kind === "error"
+                  ? t("cups.topping.info.error")
+                  : t("cups.topping.info.help")
+            }
+            disabled={info.kind !== "ready"}
+            value={info.kind === "ready" && info.on}
+            onValueChange={onToggleInfo}
+          />
           <ThemedButton
             label={t("cups.topping.remove")}
             onPress={onRemove}
@@ -1103,6 +1174,11 @@ const styles = StyleSheet.create({
   },
   ballText: {
     textAlign: "center",
+  },
+  ballBell: {
+    position: "absolute",
+    top: Spacing.xs,
+    right: Spacing.xs,
   },
   summary: {
     gap: Spacing.xs,

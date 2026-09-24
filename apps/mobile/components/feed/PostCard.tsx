@@ -1,13 +1,14 @@
 import { CATEGORY_EMOJI, visualDamping, type Post } from "@repo/core";
+import { Ionicons } from "@expo/vector-icons";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { Radius, Spacing } from "../../constants/DesignSystem";
+import { IconSize, Radius, Spacing } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
 import { relativeTime } from "../../libs/format";
 import { useSession } from "../../libs/auth/use-session";
 import { useT } from "../../libs/i18n";
 import { hapticsBridge } from "../../modules/haptics/hapticsBridge";
-import { ThemedSurface, ThemedText } from "../themed";
+import { ThemedIconButton, ThemedSurface, ThemedText } from "../themed";
 import { PostImages } from "./PostImages";
 import { PostMenu } from "./PostMenu";
 import { ReactionBar } from "./ReactionBar";
@@ -26,6 +27,11 @@ interface PostCardProps {
    */
   onRemoved?: (postId: string) => void;
   onAuthorBlocked?: (authorId: string) => void;
+  /**
+   * 「為什麼看到這篇」 and the local 多一點／少一點／避雷 sheet (§14.1). Only a
+   * feed that ranked this card can explain it, so other screens leave it out.
+   */
+  onFeedback?: (post: Post) => void;
 }
 
 /**
@@ -42,6 +48,7 @@ function PostCardComponent({
   onChanged,
   onRemoved,
   onAuthorBlocked,
+  onFeedback,
 }: PostCardProps) {
   const t = useT();
   const { theme } = useTheme();
@@ -168,6 +175,15 @@ function PostCardComponent({
         <ThemedText variant="captionSmall" tone="tertiary">
           {relativeTime(t, post.createdAt)}
         </ThemedText>
+        {onFeedback ? (
+          <ThemedIconButton
+            accessibilityLabel={t("feedback.open")}
+            onPress={() => onFeedback(post)}
+            icon={(color) => (
+              <Ionicons name="sparkles-outline" size={IconSize.sm} color={color} />
+            )}
+          />
+        ) : null}
         {onRemoved ? (
           <PostMenu
             post={post}

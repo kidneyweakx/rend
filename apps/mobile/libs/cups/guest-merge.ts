@@ -3,50 +3,48 @@
 // Planning is intentionally separate from execution. The caller can show the
 // concrete cup names in a confirmation surface, and merely asking for that
 // preview never writes or deletes anything.
+//
+// Cups and avoids are MMKV and move here, synchronously. Info subscriptions
+// are SQLite (§13.1) and move in `mergeGuestInfoSubscriptions()` right after,
+// keyed by the same cup and topping ids the cups just carried across.
 
 import {
   AvoidRuleSchema,
   CupsStateSchema,
-  InfoSubscriptionSchema,
   type AvoidRule,
   type CupsState,
-  type InfoSubscription,
 } from "@repo/core";
 import * as v from "valibot";
+import { moveInfoSubscriptions } from "../algorithm/info-subscriptions";
 import {
   ACCOUNT_PROFILE_PREFIX,
   isGuestProfileKey,
 } from "../algorithm/profile";
+import type { AlgorithmDatabase } from "../algorithm/types";
 import {
   avoidRulesKey,
   clearAvoidRulesSync,
   clearCupsSync,
-  clearInfoSubscriptionsSync,
   createDefaultCupsState,
   cupsStateKey,
   DEFAULT_CUP_NAME,
-  infoSubscriptionsKey,
   writeAvoidRulesSync,
   writeCupsSync,
-  writeInfoSubscriptionsSync,
 } from "./store";
 import type { DefaultCupOptions, SyncKeyValueStore } from "./store";
 
 const AvoidRulesSchema = v.array(AvoidRuleSchema);
-const InfoSubscriptionsSchema = v.array(InfoSubscriptionSchema);
 
-type MergeSourceField = "cups" | "avoidRules" | "infoSubscriptions";
+type MergeSourceField = "cups" | "avoidRules";
 
 interface MergeProfileKeys {
   cups: string;
   avoidRules: string;
-  infoSubscriptions: string;
 }
 
 interface SourceSnapshot {
   cups: string | null;
   avoidRules: string | null;
-  infoSubscriptions: string | null;
 }
 
 interface ReadyGuestMergePlan {
@@ -55,7 +53,6 @@ interface ReadyGuestMergePlan {
   targetProfileKey: string;
   cups: CupsState;
   avoids: AvoidRule[];
-  infoSubscriptions: InfoSubscription[];
   cupNames: string[];
   /** Internal confirmation guard; the UI only needs the fields above. */
   sourceSnapshot: SourceSnapshot;
@@ -95,7 +92,6 @@ export type GuestMergeResult =
       moved: {
         cupCount: number;
         avoidRuleCount: number;
-        infoSubscriptionCount: number;
       };
     }
   | {
@@ -189,26 +185,12 @@ export function planGuestMerge(
     };
   }
 
-  const infoSubscriptions =
-    sourceSnapshot.infoSubscriptions !== null
-      ? parseJson(InfoSubscriptionsSchema, sourceSnapshot.infoSubscriptions)
-      : [];
-  if (infoSubscriptions === null) {
-    return {
-      kind: "source_invalid",
-      sourceProfileKey,
-      targetProfileKey,
-      field: "infoSubscriptions",
-    };
-  }
-
   return {
     kind: "ready",
     sourceProfileKey,
     targetProfileKey,
     cups,
     avoids,
-    infoSubscriptions,
     cupNames: [...cups.cups]
       .sort((a, b) => a.order - b.order)
       .map((cup) => cup.name),
@@ -253,23 +235,16 @@ export function executeGuestMerge(
     };
   }
 
-  // Only these three records move. In particular, no viewport key or SQLite
-  // profile state is enumerated, copied, or deleted here.
+  // Only these two records move. In particular, no viewport key or SQLite
+  // profile state is enumerated, copied, or deleted here — info subscriptions
+  // follow in `mergeGuestInfoSubscriptions()`, and nothing else moves at all.
   writeCupsSync(store, plan.targetProfileKey, plan.cups);
   if (plan.sourceSnapshot.avoidRules !== null) {
     writeAvoidRulesSync(store, plan.targetProfileKey, plan.avoids);
   }
-  if (plan.sourceSnapshot.infoSubscriptions !== null) {
-    writeInfoSubscriptionsSync(
-      store,
-      plan.targetProfileKey,
-      plan.infoSubscriptions,
-    );
-  }
 
   clearCupsSync(store, plan.sourceProfileKey);
   clearAvoidRulesSync(store, plan.sourceProfileKey);
-  clearInfoSubscriptionsSync(store, plan.sourceProfileKey);
 
   return {
     kind: "merged",
@@ -278,9 +253,31 @@ export function executeGuestMerge(
     moved: {
       cupCount: plan.cups.cups.length,
       avoidRuleCount: plan.avoids.length,
-      infoSubscriptionCount: plan.infoSubscriptions.length,
     },
   };
+}
+
+/**
+ * The SQLite half of a merge: carry the guest's info subscriptions across.
+ *
+ * Only after a `merged` result — the cups they point at have to have moved
+ * first, and a refused merge moves nothing. Same one-way, target-must-be-empty
+ * rule as the cups; see `moveInfoSubscriptions()`.
+ *
+ * If this fails the guest rows stay behind, pointing at cups the guest no
+ * longer has: the bells are off in the account, never on in the wrong one.
+ */
+export async function mergeGuestInfoSubscriptions(
+  db: AlgorithmDatabase,
+  result: GuestMergeResult,
+): Promise<number> {
+  if (result.kind !== "merged") return 0;
+  const moved = await moveInfoSubscriptions(
+    db,
+    result.sourceProfileKey,
+    result.targetProfileKey,
+  );
+  return moved.kind === "moved" ? moved.count : 0;
 }
 
 export const previewGuestMerge = planGuestMerge;
@@ -289,7 +286,6 @@ function profileKeys(profileKey: string): MergeProfileKeys {
   return {
     cups: cupsStateKey(profileKey),
     avoidRules: avoidRulesKey(profileKey),
-    infoSubscriptions: infoSubscriptionsKey(profileKey),
   };
 }
 
@@ -300,7 +296,6 @@ function readSnapshot(
   return {
     cups: readRaw(store, keys.cups),
     avoidRules: readRaw(store, keys.avoidRules),
-    infoSubscriptions: readRaw(store, keys.infoSubscriptions),
   };
 }
 
@@ -321,11 +316,7 @@ function parseJson<TSchema extends v.GenericSchema>(
 }
 
 function sameSnapshot(a: SourceSnapshot, b: SourceSnapshot): boolean {
-  return (
-    a.cups === b.cups &&
-    a.avoidRules === b.avoidRules &&
-    a.infoSubscriptions === b.infoSubscriptions
-  );
+  return a.cups === b.cups && a.avoidRules === b.avoidRules;
 }
 
 function randomMergeCupId(): string {

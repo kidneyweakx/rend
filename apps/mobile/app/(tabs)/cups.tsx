@@ -1,14 +1,12 @@
 import { Alert, ScrollView, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { addCup, removeCup, renameCup, reorderCups } from "@repo/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CupEditor } from "../../components/cups/CupEditor";
 import { CupNameSheet } from "../../components/cups/CupNameSheet";
 import { ThemedText } from "../../components/themed";
 import { Spacing, tabBarBottomPad } from "../../constants/DesignSystem";
-import { useCups } from "../../libs/cups";
-import { readAvoidRulesSync } from "../../libs/cups/store";
-import { prefs } from "../../libs/storage";
+import { useAvoidRules, useCups } from "../../libs/cups";
 import { useT } from "../../libs/i18n";
 
 function newCupId(): string {
@@ -34,10 +32,9 @@ export default function CupsScreen() {
     state.cups.find((candidate) => candidate.id === selectedCupId) ??
     state.cups.find((candidate) => candidate.id === state.activeCupId) ??
     state.cups[0];
-  const avoids = useMemo(
-    () => readAvoidRulesSync(prefs, profileKey),
-    [profileKey],
-  );
+  // Reactive: an avoid added from a post's feedback sheet has to reach this
+  // preview without a remount.
+  const { avoids } = useAvoidRules();
 
   const openAdd = useCallback(() => {
     if (state.cups.length >= 2) {

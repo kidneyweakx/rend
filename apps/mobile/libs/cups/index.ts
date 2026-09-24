@@ -2,26 +2,21 @@ export {
   AVOID_RULES_KEY_PREFIX,
   CUPS_STATE_KEY_PREFIX,
   DEFAULT_CUP_NAME,
-  INFO_SUBSCRIPTIONS_KEY_PREFIX,
   avoidRulesKey,
   clearAvoidRules,
   clearAvoidRulesSync,
   clearCups,
   clearCupsSync,
-  clearInfoSubscriptionsSync,
   createDefaultCupsState,
   cupsStateKey,
-  infoSubscriptionsKey,
   readAvoidRulesSync,
   readAvoids,
   readCups,
   readCupsSync,
-  readInfoSubscriptionsSync,
   writeAvoidRulesSync,
   writeAvoids,
   writeCups,
   writeCupsSync,
-  writeInfoSubscriptionsSync,
   type DefaultCupOptions,
   type SyncKeyValueStore,
 } from "./store";
@@ -43,6 +38,7 @@ export {
 
 export {
   executeGuestMerge,
+  mergeGuestInfoSubscriptions,
   planGuestMerge,
   previewGuestMerge,
   type GuestMergePlan,
@@ -59,5 +55,12 @@ export {
   CUP_DRAFT_KEY_PREFIX,
 } from "./draft";
 
-export { useCups } from "./react";
+export {
+  addAvoidRule,
+  hasAvoidRule,
+  removeAvoidRule,
+  type AddAvoidRuleResult,
+} from "./avoids";
+
+export { useAvoidRules, useCups } from "./react";
 export { useCupPreview, type CupPreviewState } from "./preview";

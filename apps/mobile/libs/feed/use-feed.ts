@@ -37,6 +37,8 @@ import {
   createCandidateSync,
   type CandidateSyncCoordinator,
 } from "./candidate-sync";
+import { rememberFeedPass } from "./explanation-store";
+import { runInboxBackfill } from "../inbox/react";
 import { scanLocalPage } from "./local-page";
 import { runLocalPipeline, type LocalPipelineResult } from "./local-pipeline";
 
@@ -273,7 +275,7 @@ async function readRankedPage(
   if (needsSemanticModel && context.adapter.getState().kind !== "ready") {
     await context.adapter.initialize().catch(() => undefined);
   }
-  return scanLocalPage({
+  const page = await scanLocalPage({
     batchSize: LOCAL_SCAN_BATCH,
     maxScan: LOCAL_SCAN_LIMIT,
     pageSize: PAGE_SIZE,
@@ -291,9 +293,12 @@ async function readRankedPage(
         now,
         avoids: context.avoids,
         embeddingAdapter: context.adapter,
+        explain: true,
         limit: PAGE_SIZE,
       }),
   });
+  rememberFeedPass(context.profileKey, context.cup.id, page.result);
+  return page;
 }
 
 function diagnosticsFor(result: LocalPipelineResult): FeedDiagnostics {
@@ -531,6 +536,7 @@ export function useFeed() {
 
           if (syncResult.status === "success") {
             lastLoadedAt.current = syncResult.data.generatedAt;
+            void runInboxBackfill();
           }
           dispatch({
             type: "page_loaded",
@@ -631,6 +637,7 @@ export function useFeed() {
           : null;
       if (syncResult.status === "success") {
         lastLoadedAt.current = syncResult.data.generatedAt;
+        void runInboxBackfill();
       }
       if (replace) {
         dispatch({
@@ -695,6 +702,29 @@ export function useFeed() {
     void removePosts(active.db, active.profileKey, [id]);
   }, []);
 
+  /**
+   * Take posts off the screen without touching the reservoir — 「不要看這篇」
+   * and a new avoid rule. Unlike `removePost`, the candidate stays: a dismissal
+   * belongs to one cup and an avoid can be deleted again, so neither is a
+   * reason to forget the post exists. `profile` patches every cup's stored
+   * screenful (an avoid is global); `cup` only this one (a dismissal is not).
+   */
+  const hidePosts = useCallback(
+    (ids: readonly string[], scope: "cup" | "profile" = "cup") => {
+      dispatch({ type: "invalidated", postIds: ids, authorIds: [] });
+      const active = context.current;
+      if (!active || localProfileKey(prefs) !== active.profileKey) return;
+      if (scope === "profile") {
+        patchProfileViewportsSync(viewport, active.profileKey, { postIds: ids });
+      } else {
+        patchViewportSync(viewport, active.profileKey, active.cup.id, {
+          postIds: ids,
+        });
+      }
+    },
+    [],
+  );
+
   const removeAuthor = useCallback((authorId: string) => {
     dispatch({ type: "invalidated", postIds: [], authorIds: [authorId] });
     const active = context.current;
@@ -727,6 +757,7 @@ export function useFeed() {
     applyPost,
     removePost,
     removeAuthor,
+    hidePosts,
     prependPost,
   };
 }

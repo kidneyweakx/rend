@@ -1,5 +1,9 @@
 // Synchronous, profile-keyed persistence for user-declared cup state.
 //
+// Cups and avoid rules only. Info subscriptions are SQLite's (§13.1) — see
+// `libs/algorithm/info-subscriptions.ts`; they used to have a key here too, and
+// two stores for one declaration is two answers to "is this bell on".
+//
 // This module deliberately does not import `libs/storage`: that module creates
 // the native MMKV instances, while these functions accept the small structural
 // surface they need so Bun tests can use an in-memory store.
@@ -8,11 +12,9 @@ import {
   AvoidRuleSchema,
   createDefaultCup,
   CupsStateSchema,
-  InfoSubscriptionSchema,
   type AvoidRule,
   type Cup,
   type CupsState,
-  type InfoSubscription,
 } from "@repo/core";
 import * as v from "valibot";
 
@@ -27,7 +29,6 @@ export const DEFAULT_CUP_NAME = "日常杯";
 
 export const CUPS_STATE_KEY_PREFIX = "cups.state.v1.";
 export const AVOID_RULES_KEY_PREFIX = "avoid-rules.v1.";
-export const INFO_SUBSCRIPTIONS_KEY_PREFIX = "info-subscriptions.v1.";
 
 export function cupsStateKey(profileKey: string): string {
   return `${CUPS_STATE_KEY_PREFIX}${profileKey}`;
@@ -37,10 +38,6 @@ export function avoidRulesKey(profileKey: string): string {
   return `${AVOID_RULES_KEY_PREFIX}${profileKey}`;
 }
 
-export function infoSubscriptionsKey(profileKey: string): string {
-  return `${INFO_SUBSCRIPTIONS_KEY_PREFIX}${profileKey}`;
-}
-
 export interface DefaultCupOptions {
   defaultCupName?: string;
   newCupId?: () => string;
@@ -48,7 +45,6 @@ export interface DefaultCupOptions {
 }
 
 const AvoidRulesSchema = v.array(AvoidRuleSchema);
-const InfoSubscriptionsSchema = v.array(InfoSubscriptionSchema);
 
 /** Build the default through the shared core constructor and schema. */
 export function createDefaultCupsState({
@@ -134,35 +130,6 @@ export function clearAvoidRulesSync(
   store.remove(avoidRulesKey(profileKey));
 }
 
-export function readInfoSubscriptionsSync(
-  store: SyncKeyValueStore,
-  profileKey: string,
-): InfoSubscription[] {
-  return readCollection(
-    store,
-    infoSubscriptionsKey(profileKey),
-    InfoSubscriptionsSchema,
-  );
-}
-
-export function writeInfoSubscriptionsSync(
-  store: SyncKeyValueStore,
-  profileKey: string,
-  subscriptions: readonly InfoSubscription[],
-): void {
-  store.set(
-    infoSubscriptionsKey(profileKey),
-    stringifyValidated(InfoSubscriptionsSchema, subscriptions),
-  );
-}
-
-export function clearInfoSubscriptionsSync(
-  store: SyncKeyValueStore,
-  profileKey: string,
-): void {
-  store.remove(infoSubscriptionsKey(profileKey));
-}
-
 /** Short aliases for callers that use the domain noun rather than the schema name. */
 export const readCups = readCupsSync;
 export const writeCups = writeCupsSync;
@@ -216,4 +183,4 @@ function randomCupId(): string {
   return `cup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
-export type { AvoidRule, Cup, CupsState, InfoSubscription };
+export type { AvoidRule, Cup, CupsState };

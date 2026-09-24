@@ -3,8 +3,10 @@ import { useMMKVString } from "react-native-mmkv";
 import { useEffect, useMemo } from "react";
 import { Radius, Spacing } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
+import { openAlgorithmDatabase } from "../../libs/algorithm";
 import {
   executeGuestMerge,
+  mergeGuestInfoSubscriptions,
   planGuestMerge,
   type GuestMergePlan,
 } from "../../libs/cups/guest-merge";
@@ -56,7 +58,13 @@ export function GuestMergePrompt() {
             label={t("auth.guestMerge.merge")}
             onPress={() => {
               const result = executeGuestMerge(prefs, plan);
-              if (result.kind === "merged") clearPendingGuestMerge();
+              if (result.kind !== "merged") return;
+              clearPendingGuestMerge();
+              // The SQLite half; see `mergeGuestInfoSubscriptions` for why a
+              // failure here leaves the bells off rather than half-moved.
+              void openAlgorithmDatabase()
+                .then((db) => mergeGuestInfoSubscriptions(db, result))
+                .catch(() => undefined);
             }}
             fullWidth
           />

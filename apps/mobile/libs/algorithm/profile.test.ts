@@ -137,6 +137,11 @@ describe("clearProfile", () => {
          VALUES (?, 'p', '["cup"]', 'cup', 1)`,
         [profileKey],
       );
+      await db.runAsync(
+        `INSERT INTO declined_suggestions (profile_key, target_hash, declined_at)
+         VALUES (?, 'hash', 1)`,
+        [profileKey],
+      );
     }
 
     await clearProfile(db, "account:u_a");

@@ -14,6 +14,8 @@ import {
 } from "../../components/feed/FeedStates";
 import { NightSnackBanner } from "../../components/feed/NightSnackBanner";
 import { PostCard } from "../../components/feed/PostCard";
+import { usePostFeedback } from "../../components/feed/PostFeedbackSheet";
+import { InboxBell } from "../../components/inbox/InboxBell";
 import { ThemedText } from "../../components/themed";
 import { Spacing, tabBarBottomPad } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
@@ -31,10 +33,21 @@ export default function FeedScreen() {
   const { theme } = useTheme();
   const [showOriginals] = useShowOriginals();
   const { requireAccount } = useCanWrite();
-  const { state, refresh, loadMore, applyPost, removePost, removeAuthor } =
-    useFeed();
+  const {
+    state,
+    refresh,
+    loadMore,
+    applyPost,
+    removePost,
+    removeAuthor,
+    hidePosts,
+  } = useFeed();
   const { selectCup, state: cupsState } = useCups();
   const grind = useGrindLock();
+  const feedback = usePostFeedback({
+    hidePosts,
+    onRecipeChanged: () => void refresh(),
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -60,9 +73,10 @@ export default function FeedScreen() {
         onChanged={applyPost}
         onRemoved={removePost}
         onAuthorBlocked={removeAuthor}
+        onFeedback={feedback.open}
       />
     ),
-    [applyPost, removeAuthor, removePost, showOriginals],
+    [applyPost, feedback.open, removeAuthor, removePost, showOriginals],
   );
 
   const filteredByCup =
@@ -112,9 +126,10 @@ export default function FeedScreen() {
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <ThemedText variant="headlineLarge">xrend</ThemedText>
-          <ThemedText variant="caption" tone="tertiary">
+          <ThemedText variant="caption" tone="tertiary" style={styles.brandFill}>
             {t("tab.feed")}
           </ThemedText>
+          <InboxBell />
         </View>
         <CupSwitcher
           activeCupId={cupsState.activeCupId}
@@ -156,6 +171,8 @@ export default function FeedScreen() {
         ]}
       />
 
+      {feedback.sheet}
+
       {grind.unlockAt !== null ? (
         <CapybaraLock unlockAt={grind.unlockAt} onDismiss={grind.dismiss} />
       ) : null}
@@ -176,6 +193,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: Spacing.xs,
     paddingHorizontal: Spacing.screenPadding,
+  },
+  brandFill: {
+    flex: 1,
   },
   listHeader: {
     gap: Spacing.xs,

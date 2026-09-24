@@ -1,19 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import type { AvoidRule, CupsState, InfoSubscription } from "@repo/core";
+import type { AvoidRule, CupsState } from "@repo/core";
 import { accountProfileKey, guestProfileKey } from "../algorithm/profile";
 import {
   avoidRulesKey,
   clearAvoidRulesSync,
   clearCupsSync,
-  clearInfoSubscriptionsSync,
   cupsStateKey,
-  infoSubscriptionsKey,
   readAvoidRulesSync,
   readCupsSync,
-  readInfoSubscriptionsSync,
   writeAvoidRulesSync,
   writeCupsSync,
-  writeInfoSubscriptionsSync,
   type SyncKeyValueStore,
 } from "./store";
 
@@ -51,17 +47,6 @@ function avoid(overrides: Partial<AvoidRule> = {}): AvoidRule {
   };
 }
 
-function subscription(
-  overrides: Partial<InfoSubscription> = {},
-): InfoSubscription {
-  return {
-    cupId: "cup_default",
-    toppingId: "topping-coffee",
-    osAlertEnabled: false,
-    createdAt: 1_800_000_000_000,
-    ...overrides,
-  };
-}
 
 describe("profile-keyed cup state", () => {
   test("creates a core-validated default and keeps profiles isolated", () => {
@@ -137,36 +122,28 @@ describe("profile-keyed cup state", () => {
   });
 });
 
-describe("profile-keyed avoids and info subscriptions", () => {
+describe("profile-keyed avoids", () => {
   test("reads, writes, clears and isolates global declarations", () => {
     const store = createStore();
     const a = accountProfileKey("u-a");
     const b = accountProfileKey("u-b");
 
     writeAvoidRulesSync(store, a, [avoid()]);
-    writeInfoSubscriptionsSync(store, a, [subscription()]);
 
     expect(readAvoidRulesSync(store, a)).toEqual([avoid()]);
-    expect(readInfoSubscriptionsSync(store, a)).toEqual([subscription()]);
     expect(readAvoidRulesSync(store, b)).toEqual([]);
-    expect(readInfoSubscriptionsSync(store, b)).toEqual([]);
 
     clearAvoidRulesSync(store, a);
-    clearInfoSubscriptionsSync(store, a);
     expect(store.getString(avoidRulesKey(a))).toBeUndefined();
-    expect(store.getString(infoSubscriptionsKey(a))).toBeUndefined();
   });
 
   test("drops malformed declaration arrays instead of returning plausible data", () => {
     const profileKey = guestProfileKey("install-c");
     const store = createStore({
       [avoidRulesKey(profileKey)]: '[{"id": 3}]',
-      [infoSubscriptionsKey(profileKey)]: '{"cupId":"cup"}',
     });
 
     expect(readAvoidRulesSync(store, profileKey)).toEqual([]);
-    expect(readInfoSubscriptionsSync(store, profileKey)).toEqual([]);
     expect(store.getString(avoidRulesKey(profileKey))).toBeUndefined();
-    expect(store.getString(infoSubscriptionsKey(profileKey))).toBeUndefined();
   });
 });

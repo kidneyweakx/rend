@@ -35,6 +35,47 @@ import type { AlgorithmDatabase } from "./types";
  */
 export async function applySchema(db: AlgorithmDatabase): Promise<void> {
   await db.execAsync(SCHEMA);
+  await addMissingColumns(db);
+}
+
+/**
+ * Columns added after a table first shipped to a device.
+ *
+ * `CREATE TABLE IF NOT EXISTS` never alters a table that already exists, so a
+ * column added to the DDL above only reaches fresh installs. Each entry here is
+ * also present in that DDL; this only backfills older files. Additive and
+ * nullable on purpose — a migration that rewrites rows is one that can fail
+ * halfway through somebody's inbox.
+ */
+const ADDED_COLUMNS: readonly {
+  table: (typeof ALGORITHM_TABLES)[number];
+  column: string;
+  type: string;
+}[] = [
+  { table: "inbox_items", column: "author_id", type: "TEXT" },
+  { table: "inbox_items", column: "body", type: "TEXT" },
+  { table: "inbox_items", column: "matched", type: "TEXT" },
+];
+
+async function addMissingColumns(db: AlgorithmDatabase): Promise<void> {
+  const existing = new Map<string, Set<string>>();
+  for (const { table, column, type } of ADDED_COLUMNS) {
+    let columns = existing.get(table);
+    if (!columns) {
+      const rows = await db.getAllAsync<{ name: string }>(
+        `PRAGMA table_info(${table})`,
+      );
+      columns = new Set(rows.map((row) => row.name));
+      existing.set(table, columns);
+    }
+    if (columns.has(column)) continue;
+    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    columns.add(column);
+  }
+  // Needs `author_id`, so it cannot live in SCHEMA for a pre-existing table.
+  await db.execAsync(
+    "CREATE INDEX IF NOT EXISTS inbox_items_author ON inbox_items (profile_key, author_id)",
+  );
 }
 
 /** Every table this database owns, newest-first in the order they are swept. */
@@ -47,6 +88,7 @@ export const ALGORITHM_TABLES = [
   "rule_embeddings",
   "info_subscriptions",
   "inbox_items",
+  "declined_suggestions",
 ] as const;
 
 /** Regenerable state removed by Settings → Clear cache, not user declarations. */
@@ -178,8 +220,9 @@ CREATE TABLE IF NOT EXISTS rule_embeddings (
 CREATE INDEX IF NOT EXISTS rule_embeddings_lru
   ON rule_embeddings (profile_key, computed_at);
 
--- Which toppings are worth an inbox item (§7.5). Created here so later phases
--- have somewhere to land; nothing in this layer implements the behaviour.
+-- Which toppings are worth an inbox item (§7.5). The only store for them —
+-- they used to have an MMKV twin, and two stores for one declaration is two
+-- answers to "is this on". \`info-subscriptions.ts\` owns every write.
 CREATE TABLE IF NOT EXISTS info_subscriptions (
   profile_key      TEXT NOT NULL,
   cup_id           TEXT NOT NULL,
@@ -193,6 +236,14 @@ CREATE TABLE IF NOT EXISTS info_subscriptions (
 -- The local info inbox (§15.2). One item per post per device — the primary key
 -- is what enforces 「同一 post 在同一裝置只產生一個 item」, and \`cup_ids\`
 -- holds every cup it matched so the item can deep-link to the best one.
+--
+-- \`body\` is a snapshot of the post because an item lives 30 days and the
+-- candidate it came from lives 48 hours: without it, most of the inbox would be
+-- rows pointing at nothing. \`author_id\` is lifted out for the same reason as
+-- on \`candidates\` — a block has to reach an item whose candidate already aged
+-- out. \`matched\` is the toppings that produced it, as JSON, so the row can say
+-- why it exists without re-deriving it from a recipe that may have changed.
+-- All three are backfilled onto older files by \`addMissingColumns()\`.
 CREATE TABLE IF NOT EXISTS inbox_items (
   profile_key    TEXT NOT NULL,
   post_id        TEXT NOT NULL,
@@ -200,10 +251,26 @@ CREATE TABLE IF NOT EXISTS inbox_items (
   primary_cup_id TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
   read_at        INTEGER,
+  author_id      TEXT,
+  body           TEXT,
+  matched        TEXT,
   PRIMARY KEY (profile_key, post_id)
 );
 
 -- 30 days or 100 items, whichever hits first (§13.2). Both order by arrival.
 CREATE INDEX IF NOT EXISTS inbox_items_created
   ON inbox_items (profile_key, created_at);
+
+-- 「多一點」 options somebody explicitly turned down (§7.4, §13.2). Only a hash
+-- of the normalized target is kept: this table exists to push an option down
+-- the list for 30 days, not to remember what the person did not want to read.
+CREATE TABLE IF NOT EXISTS declined_suggestions (
+  profile_key TEXT NOT NULL,
+  target_hash TEXT NOT NULL,
+  declined_at INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, target_hash)
+);
+
+CREATE INDEX IF NOT EXISTS declined_suggestions_at
+  ON declined_suggestions (profile_key, declined_at);
 `;

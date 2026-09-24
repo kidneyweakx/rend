@@ -658,6 +658,14 @@ export async function removeAuthors(
         params,
       );
     }
+    // An inbox item outlives its candidate by weeks (§13.2), so the lookup
+    // through `candidates` above cannot find most of them. The item carries
+    // its own author for exactly this statement.
+    await db.runAsync(
+      `DELETE FROM inbox_items
+       WHERE profile_key = ? AND author_id IN (${placeholders(chunk.length)})`,
+      [profileKey, ...chunk],
+    );
     await db.runAsync(
       `DELETE FROM candidates
        WHERE profile_key = ? AND author_id IN (${placeholders(chunk.length)})`,
@@ -672,7 +680,8 @@ const POST_KEYED_TABLES = ALGORITHM_TABLES.filter(
     table !== "candidates" &&
     table !== "lane_cursors" &&
     table !== "info_subscriptions" &&
-    table !== "rule_embeddings",
+    table !== "rule_embeddings" &&
+    table !== "declined_suggestions",
 );
 
 interface CandidateRow {

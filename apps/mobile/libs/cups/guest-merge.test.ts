@@ -1,16 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import {
+  readInfoSubscriptions,
+  setInfoSubscription,
+} from "../algorithm/info-subscriptions";
 import { accountProfileKey, guestProfileKey } from "../algorithm/profile";
+import { createTestDatabase } from "../algorithm/test-helpers";
 import { viewportKey } from "../storage/keys";
 import {
   readAvoidRulesSync,
   readCupsSync,
-  readInfoSubscriptionsSync,
   writeAvoidRulesSync,
   writeCupsSync,
-  writeInfoSubscriptionsSync,
   type SyncKeyValueStore,
 } from "./store";
-import { executeGuestMerge, planGuestMerge } from "./guest-merge";
+import {
+  executeGuestMerge,
+  mergeGuestInfoSubscriptions,
+  planGuestMerge,
+} from "./guest-merge";
 
 function createStore(initial: Record<string, string> = {}): SyncKeyValueStore {
   const values = new Map(Object.entries(initial));
@@ -36,17 +43,9 @@ describe("explicit guest to account merge", () => {
     const store = createStore();
     const guest = guestProfileKey("install-merge");
     const account = accountProfileKey("u-merge");
-    const guestCups = readCupsSync(store, guest, DEFAULTS);
+    readCupsSync(store, guest, DEFAULTS);
     writeAvoidRulesSync(store, guest, [
       { id: "avoid-1", kind: "keyword", target: "政治", createdAt: 1 },
-    ]);
-    writeInfoSubscriptionsSync(store, guest, [
-      {
-        cupId: guestCups.activeCupId,
-        toppingId: "topping-1",
-        osAlertEnabled: true,
-        createdAt: 1,
-      },
     ]);
 
     const plan = planGuestMerge(store, guest, account, DEFAULTS);
@@ -79,22 +78,38 @@ describe("explicit guest to account merge", () => {
     );
   });
 
-  test("moves declared state once, deletes guest keys, and never moves unrelated state", () => {
+  test("moves declared state once, deletes guest keys, and never moves unrelated state", async () => {
     const store = createStore();
+    const db = await createTestDatabase();
     const guest = guestProfileKey("install-once");
     const account = accountProfileKey("u-once");
-    const guestCups = readCupsSync(store, guest, DEFAULTS);
+    const plainCups = readCupsSync(store, guest, DEFAULTS);
+    const guestCups = {
+      ...plainCups,
+      cups: plainCups.cups.map((cup) => ({
+        ...cup,
+        toppings: [
+          {
+            id: "topping-1",
+            kind: "semantic" as const,
+            label: "咖啡",
+            strength: "normal" as const,
+            target: "咖啡",
+            createdBy: "user" as const,
+          },
+        ],
+      })),
+    };
+    writeCupsSync(store, guest, guestCups);
     writeAvoidRulesSync(store, guest, [
       { id: "avoid-1", kind: "author", target: "u-loud", createdAt: 2 },
     ]);
-    writeInfoSubscriptionsSync(store, guest, [
-      {
-        cupId: guestCups.activeCupId,
-        toppingId: "topping-1",
-        osAlertEnabled: false,
-        createdAt: 2,
-      },
-    ]);
+    await setInfoSubscription(db, guest, guestCups, {
+      cupId: guestCups.activeCupId,
+      enabled: true,
+      now: 2,
+      toppingId: "topping-1",
+    });
 
     const reservoirKey = `reservoir.v1.${guest}`;
     const embeddingsKey = `embeddings.v1.${guest}`;
@@ -121,7 +136,8 @@ describe("explicit guest to account merge", () => {
     expect(readAvoidRulesSync(store, account)).toEqual([
       { id: "avoid-1", kind: "author", target: "u-loud", createdAt: 2 },
     ]);
-    expect(readInfoSubscriptionsSync(store, account)).toEqual([
+    expect(await mergeGuestInfoSubscriptions(db, merged)).toBe(1);
+    expect(await readInfoSubscriptions(db, account)).toEqual([
       {
         cupId: guestCups.activeCupId,
         toppingId: "topping-1",
@@ -129,6 +145,7 @@ describe("explicit guest to account merge", () => {
         createdAt: 2,
       },
     ]);
+    expect(await readInfoSubscriptions(db, guest)).toEqual([]);
 
     for (const key of [
       reservoirKey,
@@ -139,9 +156,43 @@ describe("explicit guest to account merge", () => {
     ]) {
       expect(store.getString(key)).toBe(`untouched:${key}`);
     }
-    expect(executeGuestMerge(store, plan).kind).toBe("refused");
+    const again = executeGuestMerge(store, plan);
+    expect(again.kind).toBe("refused");
+    expect(await mergeGuestInfoSubscriptions(db, again)).toBe(0);
     expect(readCupsSync(store, guest, DEFAULTS).activeCupId).toBe(
       "guest-default",
     );
+  });
+
+  test("never blends a guest's subscriptions into an account that has its own", async () => {
+    const db = await createTestDatabase();
+    const guest = guestProfileKey("install-blend");
+    const account = accountProfileKey("u-blend");
+    for (const [profileKey, cupId] of [
+      [guest, "cup-guest"],
+      [account, "cup-account"],
+    ] as const) {
+      await db.runAsync(
+        `INSERT INTO info_subscriptions
+           (profile_key, cup_id, topping_id, os_alert_enabled, created_at)
+         VALUES (?, ?, 'topping', 0, 1)`,
+        [profileKey, cupId],
+      );
+    }
+
+    const moved = await mergeGuestInfoSubscriptions(db, {
+      kind: "merged",
+      moved: { avoidRuleCount: 0, cupCount: 1 },
+      sourceProfileKey: guest,
+      targetProfileKey: account,
+    });
+
+    expect(moved).toBe(0);
+    expect((await readInfoSubscriptions(db, account)).map((row) => row.cupId)).toEqual([
+      "cup-account",
+    ]);
+    expect((await readInfoSubscriptions(db, guest)).map((row) => row.cupId)).toEqual([
+      "cup-guest",
+    ]);
   });
 });

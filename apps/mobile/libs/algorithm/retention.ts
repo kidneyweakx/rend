@@ -6,6 +6,7 @@
 // | Candidate Reservoir | 48 小時時間窗為主；7 天或 2000 posts 為外圈硬上限 |
 // | embeddings | 1000 posts LRU，model 升版全清 |
 // | Info Inbox | 30 天或 100 items，先到者 |
+// | rejected suggestion cooldown | 30 天，只存 normalized target hash |
 //
 // The bounds are constants because §21.3 says so: they are knobs tuned against
 // real arrival rates, not design decisions to be reopened. They are exported so
@@ -55,6 +56,9 @@ export const EMBEDDING_MAX_ROWS = 1000;
 export const INBOX_MAX_AGE_MS = 30 * DAY_MS;
 export const INBOX_MAX_ITEMS = 100;
 
+/** §13.2: rejected suggestion cooldown, 30 days. */
+export const DECLINED_SUGGESTION_MAX_AGE_MS = 30 * DAY_MS;
+
 export interface SweepOptions {
   /**
    * The model version whose embeddings are still worth keeping.
@@ -75,6 +79,7 @@ export interface SweepResult {
   embeddingsRemoved: number;
   historyRemoved: number;
   inboxRemoved: number;
+  declinesRemoved: number;
 }
 
 /**
@@ -98,6 +103,7 @@ export async function sweep(
     embeddingsRemoved: 0,
     historyRemoved: 0,
     inboxRemoved: 0,
+    declinesRemoved: 0,
   };
 
   await db.withTransactionAsync(async () => {
@@ -115,6 +121,8 @@ export async function sweep(
 
     result.inboxRemoved =
       (await sweepInboxAge(db, profileKey, now)) + (await sweepInboxCount(db, profileKey));
+
+    result.declinesRemoved = await sweepDeclinedSuggestions(db, profileKey, now);
   });
 
   return result;
@@ -260,6 +268,19 @@ async function sweepInboxCount(
        LIMIT -1 OFFSET ?
      )`,
     [profileKey, INBOX_MAX_ITEMS]
+  );
+  return result.changes;
+}
+
+/** §13.2 「rejected suggestion cooldown — 30 天」. */
+async function sweepDeclinedSuggestions(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  now: number
+): Promise<number> {
+  const result = await db.runAsync(
+    'DELETE FROM declined_suggestions WHERE profile_key = ? AND declined_at < ?',
+    [profileKey, now - DECLINED_SUGGESTION_MAX_AGE_MS]
   );
   return result.changes;
 }

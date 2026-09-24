@@ -47,9 +47,37 @@ export {
 } from "./reservoir";
 
 export {
+  moveInfoSubscriptions,
+  pruneInfoSubscriptions,
+  readInfoSubscriptions,
+  setInfoSubscription,
+  type SetInfoSubscriptionResult,
+} from "./info-subscriptions";
+
+export {
+  countUnreadInbox,
+  insertInboxItems,
+  markAllInboxRead,
+  markInboxRead,
+  readInboxItem,
+  readInboxItems,
+  removeInboxItem,
+  type InboxItem,
+  type InboxMatch,
+  type NewInboxItem,
+} from "./inbox";
+
+export {
+  readDeclinedSuggestionHashes,
+  recordDeclinedSuggestions,
+  suggestionTargetHash,
+} from "./declined-suggestions";
+
+export {
   CANDIDATE_MAX_AGE_MS,
   CANDIDATE_MAX_ROWS,
   CANDIDATE_WINDOW_MS,
+  DECLINED_SUGGESTION_MAX_AGE_MS,
   EMBEDDING_MAX_ROWS,
   HISTORY_MAX_AGE_MS,
   INBOX_MAX_AGE_MS,

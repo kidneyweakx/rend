@@ -159,6 +159,22 @@ export default function SettingsScreen() {
         />
       </SettingsSection>
 
+      {/* Local-only: a guest has cups, so a guest has avoids and a reset too. */}
+      <SettingsSection title={t('settings.algorithm')}>
+        <SettingsRow
+          icon="remove-circle-outline"
+          label={t('settings.avoids')}
+          description={t('settings.avoids.help')}
+          onPress={() => router.push('/settings/avoids')}
+        />
+        <SettingsRow
+          icon="refresh-outline"
+          label={t('settings.resetAlgorithm')}
+          description={t('settings.resetAlgorithm.help')}
+          onPress={() => router.push('/settings/storage')}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t('settings.storage')}>
         <SettingsRow
           icon="server-outline"
