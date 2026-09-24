@@ -31,6 +31,14 @@ import {
   writeInfoSubscriptionsSync,
 } from "./store";
 import type { DefaultCupOptions, SyncKeyValueStore } from "./store";
+import {
+  clearDeviceSourcesSync,
+  deviceSourcesKey,
+  readDeviceSourcesSync,
+  writeDeviceSourcesSync,
+  type DeviceSource,
+} from "../fediverse/device-sources";
+import { formatSource } from "@repo/core";
 
 const AvoidRulesSchema = v.array(AvoidRuleSchema);
 const InfoSubscriptionsSchema = v.array(InfoSubscriptionSchema);
@@ -41,12 +49,20 @@ interface MergeProfileKeys {
   cups: string;
   avoidRules: string;
   infoSubscriptions: string;
+  /**
+   * The fediverse sources this phone reads (`libs/fediverse`). User-declared,
+   * like cups: a guest who followed people before signing up keeps following
+   * them. Only the list moves — its run state and imports are the reservoir's,
+   * which §6.1.1 never moves.
+   */
+  deviceSources: string;
 }
 
 interface SourceSnapshot {
   cups: string | null;
   avoidRules: string | null;
   infoSubscriptions: string | null;
+  deviceSources: string | null;
 }
 
 interface ReadyGuestMergePlan {
@@ -56,7 +72,10 @@ interface ReadyGuestMergePlan {
   cups: CupsState;
   avoids: AvoidRule[];
   infoSubscriptions: InfoSubscription[];
+  deviceSources: DeviceSource[];
   cupNames: string[];
+  /** `#貓 · klog.tw`, `@hi176@matters.town` — named in the prompt, like the cups. */
+  sourceLabels: string[];
   /** Internal confirmation guard; the UI only needs the fields above. */
   sourceSnapshot: SourceSnapshot;
 }
@@ -96,6 +115,7 @@ export type GuestMergeResult =
         cupCount: number;
         avoidRuleCount: number;
         infoSubscriptionCount: number;
+        deviceSourceCount: number;
       };
     }
   | {
@@ -202,6 +222,10 @@ export function planGuestMerge(
     };
   }
 
+  // Read through the validating reader: a malformed list reads as empty
+  // rather than blocking the whole merge on the least important part of it.
+  const deviceSources = readDeviceSourcesSync(store, sourceProfileKey);
+
   return {
     kind: "ready",
     sourceProfileKey,
@@ -209,6 +233,8 @@ export function planGuestMerge(
     cups,
     avoids,
     infoSubscriptions,
+    deviceSources,
+    sourceLabels: deviceSources.map((entry) => formatSource(entry.source)),
     cupNames: [...cups.cups]
       .sort((a, b) => a.order - b.order)
       .map((cup) => cup.name),
@@ -253,7 +279,7 @@ export function executeGuestMerge(
     };
   }
 
-  // Only these three records move. In particular, no viewport key or SQLite
+  // Only these four records move. In particular, no viewport key or SQLite
   // profile state is enumerated, copied, or deleted here.
   writeCupsSync(store, plan.targetProfileKey, plan.cups);
   if (plan.sourceSnapshot.avoidRules !== null) {
@@ -267,9 +293,14 @@ export function executeGuestMerge(
     );
   }
 
+  if (plan.deviceSources.length > 0) {
+    writeDeviceSourcesSync(store, plan.targetProfileKey, plan.deviceSources);
+  }
+
   clearCupsSync(store, plan.sourceProfileKey);
   clearAvoidRulesSync(store, plan.sourceProfileKey);
   clearInfoSubscriptionsSync(store, plan.sourceProfileKey);
+  clearDeviceSourcesSync(store, plan.sourceProfileKey);
 
   return {
     kind: "merged",
@@ -279,6 +310,7 @@ export function executeGuestMerge(
       cupCount: plan.cups.cups.length,
       avoidRuleCount: plan.avoids.length,
       infoSubscriptionCount: plan.infoSubscriptions.length,
+      deviceSourceCount: plan.deviceSources.length,
     },
   };
 }
@@ -290,6 +322,7 @@ function profileKeys(profileKey: string): MergeProfileKeys {
     cups: cupsStateKey(profileKey),
     avoidRules: avoidRulesKey(profileKey),
     infoSubscriptions: infoSubscriptionsKey(profileKey),
+    deviceSources: deviceSourcesKey(profileKey),
   };
 }
 
@@ -301,6 +334,7 @@ function readSnapshot(
     cups: readRaw(store, keys.cups),
     avoidRules: readRaw(store, keys.avoidRules),
     infoSubscriptions: readRaw(store, keys.infoSubscriptions),
+    deviceSources: readRaw(store, keys.deviceSources),
   };
 }
 
@@ -324,7 +358,8 @@ function sameSnapshot(a: SourceSnapshot, b: SourceSnapshot): boolean {
   return (
     a.cups === b.cups &&
     a.avoidRules === b.avoidRules &&
-    a.infoSubscriptions === b.infoSubscriptions
+    a.infoSubscriptions === b.infoSubscriptions &&
+    a.deviceSources === b.deviceSources
   );
 }
 

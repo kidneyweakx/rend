@@ -51,31 +51,6 @@ import * as v from "valibot";
 import { apiRequest } from "./client";
 import { optionalToken as guestToken, requireToken as token } from "./session";
 
-export interface FetchFeedOptions {
-  cursor?: string | null;
-  limit?: number;
-  /** Ids already on screen — keeps an overlapping candidate window from repeating. */
-  exclude?: readonly string[];
-  signal?: AbortSignal;
-}
-
-export async function fetchFeed({
-  cursor,
-  limit = 20,
-  exclude,
-  signal,
-}: FetchFeedOptions = {}): Promise<FeedResponse> {
-  const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set("cursor", cursor);
-  if (exclude?.length) query.set("exclude", exclude.slice(0, 50).join(","));
-
-  return apiRequest(`/v1/feed?${query.toString()}`, {
-    token: guestToken(),
-    schema: FeedResponseSchema,
-    signal,
-  });
-}
-
 /** Supply candidates for the client-owned reservoir; the server never ranks this response. */
 export async function fetchCandidates(
   request: CandidateRequest,

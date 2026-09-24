@@ -55,6 +55,16 @@ export const EMBEDDING_MAX_ROWS = 1000;
 export const INBOX_MAX_AGE_MS = 30 * DAY_MS;
 export const INBOX_MAX_ITEMS = 100;
 
+/**
+ * How long a device import marker outlives its post's own timestamp.
+ *
+ * The fetcher refuses anything older than `CANDIDATE_MAX_AGE_MS` by the post's
+ * own clock, so a marker only has to last until its post is that old — plus a
+ * day of slack for the difference between the remote server's clock and ours.
+ * Any sooner and a post still on a source's first page could come back as new.
+ */
+export const DEVICE_IMPORT_MAX_AGE_MS = CANDIDATE_MAX_AGE_MS + DAY_MS;
+
 export interface SweepOptions {
   /**
    * The model version whose embeddings are still worth keeping.
@@ -75,6 +85,7 @@ export interface SweepResult {
   embeddingsRemoved: number;
   historyRemoved: number;
   inboxRemoved: number;
+  importsRemoved: number;
 }
 
 /**
@@ -98,6 +109,7 @@ export async function sweep(
     embeddingsRemoved: 0,
     historyRemoved: 0,
     inboxRemoved: 0,
+    importsRemoved: 0,
   };
 
   await db.withTransactionAsync(async () => {
@@ -115,6 +127,8 @@ export async function sweep(
 
     result.inboxRemoved =
       (await sweepInboxAge(db, profileKey, now)) + (await sweepInboxCount(db, profileKey));
+
+    result.importsRemoved = await sweepDeviceImports(db, profileKey, now);
   });
 
   return result;
@@ -260,6 +274,19 @@ async function sweepInboxCount(
        LIMIT -1 OFFSET ?
      )`,
     [profileKey, INBOX_MAX_ITEMS]
+  );
+  return result.changes;
+}
+
+/** See `DEVICE_IMPORT_MAX_AGE_MS`. Measured on the post's clock, like the fetcher's own cut-off. */
+async function sweepDeviceImports(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  now: number
+): Promise<number> {
+  const result = await db.runAsync(
+    'DELETE FROM device_imports WHERE profile_key = ? AND created_at < ?',
+    [profileKey, now - DEVICE_IMPORT_MAX_AGE_MS]
   );
   return result.changes;
 }

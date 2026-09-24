@@ -5,6 +5,7 @@ import { Radius, Spacing } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
 import { relativeTime } from "../../libs/format";
 import { useSession } from "../../libs/auth/use-session";
+import { isDeviceFetchedPost } from "../../libs/fediverse";
 import { useT } from "../../libs/i18n";
 import { hapticsBridge } from "../../modules/haptics/hapticsBridge";
 import { ThemedSurface, ThemedText } from "../themed";
@@ -51,6 +52,7 @@ function PostCardComponent({
   const damping = visualDamping(post.heat.score);
   const hasOriginal = post.originalText !== null;
   const showOriginal = hasOriginal && (alwaysShowOriginal || revealed);
+  const deviceFetched = isDeviceFetchedPost(post);
 
   return (
     <ThemedSurface variant="card" style={styles.card}>
@@ -153,7 +155,9 @@ function PostCardComponent({
 
       <TopicChips topics={post.topics} />
 
-      {post.remote ? <RemoteAttribution remote={post.remote} /> : null}
+      {post.remote ? (
+        <RemoteAttribution remote={post.remote} deviceFetched={deviceFetched} />
+      ) : null}
 
       {/* Author under the content, then the actions — savori's order. */}
       <View style={[styles.author, { borderTopColor: theme.glassBorder }]}>
@@ -163,7 +167,12 @@ function PostCardComponent({
           style={styles.handle}
           numberOfLines={1}
         >
-          {post.author.handle}
+          {/* The author's own display name when their server gave one — the
+              handle stays beside it, because that is the part that is an
+              address and cannot be impersonated by a nickname. */}
+          {post.remote?.displayName
+            ? `${post.remote.displayName} ${post.author.handle}`
+            : post.author.handle}
         </ThemedText>
         <ThemedText variant="captionSmall" tone="tertiary">
           {relativeTime(t, post.createdAt)}
@@ -178,7 +187,9 @@ function PostCardComponent({
         ) : null}
       </View>
 
-      <ReactionBar post={post} onChanged={onChanged} />
+      {/* No reactions on a post xrend's server has never seen: there is
+          nowhere to send one, and a bar that fails on tap is worse than none. */}
+      {deviceFetched ? null : <ReactionBar post={post} onChanged={onChanged} />}
     </ThemedSurface>
   );
 }

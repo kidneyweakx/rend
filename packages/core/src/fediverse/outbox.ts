@@ -19,16 +19,17 @@
 // network can fetch anonymously; a source that requires an authorized fetch is
 // reported as `auth_required` rather than worked around.
 
-import type { SourceProblem } from '@repo/core';
+import type { SourceProblem } from '../schemas';
 import { imagesFromActivityPub } from './attachments';
 import { htmlToText } from './html';
+import { fetchText, type FediverseReadOptions } from './http';
 import type { RemoteNote } from './ingest';
 import { asArray, firstString, safeUrl, typeOf } from './jsonld';
+import { cleanDisplayName } from './mastodon';
+import { problemForStatus, windowOf, type CoveredWindow } from './window';
 
 const ACCEPT =
   'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
-const USER_AGENT = 'xrend/0.1 (+fediverse ingest)';
-const FETCH_TIMEOUT_MS = 8000;
 const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public';
 
 /**
@@ -44,7 +45,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_ITEMS = 40;
 
 export type OutboxRead =
-  | { ok: true; notes: RemoteNote[]; sampled: number }
+  | { ok: true; notes: RemoteNote[]; sampled: number; window: CoveredWindow | null }
   | { ok: false; problem: SourceProblem };
 
 interface JsonLdObject {
@@ -71,29 +72,13 @@ interface JsonLdObject {
   first?: unknown;
 }
 
-async function getJson(url: string): Promise<JsonLdObject | number> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      headers: { accept: ACCEPT, 'user-agent': USER_AGENT },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-  } catch {
-    return 0;
-  }
-
-  if (!response.ok) return response.status;
-
-  const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10);
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return 413;
-
-  const text = await response.text();
-  if (text.length > MAX_BODY_BYTES) return 413;
+async function getJson(url: string, options: FediverseReadOptions): Promise<JsonLdObject | number> {
+  const fetched = await fetchText(url, { accept: ACCEPT }, { maxBytes: MAX_BODY_BYTES, ...options });
+  if (!fetched.ok) return fetched.status;
 
   try {
-    const parsed: unknown = JSON.parse(text);
-    return typeof parsed === 'object' && parsed !== null ? (parsed as JsonLdObject) : 422;
+    const parsed: unknown = JSON.parse(fetched.text);
+    return typeof parsed === 'object' && parsed !== null ? (parsed as JsonLdObject) : 415;
   } catch {
     // A server that answers an activity+json request with HTML is not speaking
     // ActivityPub here, whatever it serves elsewhere.
@@ -103,10 +88,10 @@ async function getJson(url: string): Promise<JsonLdObject | number> {
 
 /** HTTP status → the reason we are willing to show someone. */
 function problemFor(status: number): SourceProblem {
-  if (status === 0) return 'unreachable';
-  if (status === 401 || status === 403 || status === 422) return 'auth_required';
-  if (status === 404 || status === 410) return 'not_found';
-  return 'unsupported';
+  // 413 / 415 are ours: too big, or not a JSON object — a server that does not
+  // speak this here, not one that is down or wants credentials.
+  if (status === 413 || status === 415) return 'unsupported';
+  return problemForStatus(status);
 }
 
 function isPublic(object: JsonLdObject): boolean {
@@ -130,9 +115,14 @@ function hashtags(object: JsonLdObject): string[] {
  * Mastodon's, and Matters serves actors from `/ap/users/<name>`. Guessing would
  * work on the instance we tested and quietly fail on the next one.
  */
-async function resolveActor(host: string, user: string): Promise<JsonLdObject | SourceProblem> {
+async function resolveActor(
+  host: string,
+  user: string,
+  options: FediverseReadOptions
+): Promise<JsonLdObject | SourceProblem> {
   const finger = await getJson(
-    `https://${host}/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@${host}`)}`
+    `https://${host}/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@${host}`)}`,
+    options
   );
   if (typeof finger === 'number') return problemFor(finger);
 
@@ -158,26 +148,41 @@ async function resolveActor(host: string, user: string): Promise<JsonLdObject | 
   const parsed = safeUrl(actorUrl);
   if (!parsed || parsed.hostname.toLowerCase() !== host) return 'unsupported';
 
-  const actor = await getJson(actorUrl);
+  const actor = await getJson(actorUrl, options);
   return typeof actor === 'number' ? problemFor(actor) : actor;
 }
 
 /**
  * Fetch the items of an outbox, following the one hop to its first page.
  *
- * Two shapes in the wild: Mastodon's `OrderedCollection` whose items live on a
- * separate page, and Matters' `OrderedCollection` that carries `orderedItems`
- * inline. Both are legal.
+ * Three shapes in the wild, all legal: Mastodon's `OrderedCollection` whose
+ * items live on a separate page (`first` is a URL), Pleroma's whose `first` is
+ * the page itself embedded, and Matters' that carries `orderedItems` inline.
  */
-async function outboxItems(outboxUrl: string): Promise<JsonLdObject[] | SourceProblem> {
-  const collection = await getJson(outboxUrl);
+async function outboxItems(
+  outboxUrl: string,
+  options: FediverseReadOptions
+): Promise<JsonLdObject[] | SourceProblem> {
+  const collection = await getJson(outboxUrl, options);
   if (typeof collection === 'number') return problemFor(collection);
 
   const inline = asArray(collection.orderedItems ?? collection.items);
   if (inline.length > 0) return objectsOf(inline);
 
-  const firstPage = firstString(collection.first) ?? `${outboxUrl}?page=true`;
-  const page = await getJson(firstPage);
+  const first = collection.first;
+  if (typeof first === 'object' && first !== null && !Array.isArray(first)) {
+    const embedded = first as JsonLdObject;
+    const items = asArray(embedded.orderedItems ?? embedded.items);
+    if (items.length > 0) return objectsOf(items);
+  }
+
+  const firstPage = firstString(first) ?? `${outboxUrl}?page=true`;
+  // The page has to live where the collection does, for the same reason the
+  // actor has to live where WebFinger said.
+  if (safeUrl(firstPage)?.hostname.toLowerCase() !== safeUrl(outboxUrl)?.hostname.toLowerCase()) {
+    return 'unsupported';
+  }
+  const page = await getJson(firstPage, options);
   if (typeof page === 'number') return problemFor(page);
 
   return objectsOf(asArray(page.orderedItems ?? page.items));
@@ -200,7 +205,15 @@ interface ParsedNote extends RemoteNote {
   isArticle: boolean;
 }
 
-function noteFrom(activity: JsonLdObject, host: string, fallbackUser: string): ParsedNote | null {
+interface OutboxAuthor {
+  /** The actor document's id — what `attributedTo` says when the post is theirs. */
+  actorId: string | null;
+  /** `preferredUsername`, which is the handle; the id's last segment may not be. */
+  user: string;
+  displayName: string | null;
+}
+
+function noteFrom(activity: JsonLdObject, host: string, author: OutboxAuthor): ParsedNote | null {
   // `Announce` is a boost. The original is somebody else's post on some other
   // server, and xrend imports from sources a person chose, not from whatever
   // those people amplified.
@@ -219,12 +232,24 @@ function noteFrom(activity: JsonLdObject, host: string, fallbackUser: string): P
   if (!isPublic(note) && !isPublic(activity)) return null;
   if (note.sensitive === true) return null;
 
+  const attributed = firstString(note.attributedTo) ?? firstString(activity.actor);
+
   // A reply is half a conversation. `@poga 先休假` is a perfectly good thing to
   // say to someone and a meaningless card on its own — and the post it answers
   // lives on another server under someone else's name, so there is no honest
-  // way to show the context here. Threads are not what a source subscription is
-  // for; the top-level posts are.
-  if (note.inReplyTo !== undefined && note.inReplyTo !== null) return null;
+  // way to show the context here. The exception is a reply to *their own* post:
+  // that is the next part of the author's thread, and as much theirs as the
+  // first. An outbox only lists its owner's posts, so a reply whose target is on
+  // the owner's own id space is the owner continuing themselves.
+  if (note.inReplyTo !== undefined && note.inReplyTo !== null) {
+    const target = firstString(note.inReplyTo);
+    const selfThread =
+      target !== null &&
+      author.actorId !== null &&
+      attributed === author.actorId &&
+      isUnder(target, author.actorId);
+    if (!selfThread) return null;
+  }
 
   // `summary` means two different things depending on the type, and getting it
   // backwards either drops every Matters article or strips a Mastodon content
@@ -244,10 +269,13 @@ function noteFrom(activity: JsonLdObject, host: string, fallbackUser: string): P
   const text = isArticle ? articleText(note, summary) : htmlToText(note.content ?? '');
   if (!text.trim()) return null;
 
-  const attributed = firstString(note.attributedTo) ?? firstString(activity.actor);
-  const author = attributed ? safeUrl(attributed) : null;
-  const authorHost = author?.hostname.toLowerCase() ?? host;
-  const user = authorNameFrom(attributed) ?? fallbackUser;
+  const authorUrl = attributed ? safeUrl(attributed) : null;
+  const authorHost = authorUrl?.hostname.toLowerCase() ?? host;
+  // The outbox owner's own posts take their name from the actor document, not
+  // the id: Misskey ids are `/users/<internal id>`, and reading a handle off
+  // that path would attribute every Misskey post to `@9abcxyz`.
+  const own = attributed === null || attributed === author.actorId;
+  const user = own ? author.user : (authorNameFrom(attributed) ?? author.user);
 
   const published = typeof note.published === 'string' ? Date.parse(note.published) : Number.NaN;
 
@@ -256,6 +284,7 @@ function noteFrom(activity: JsonLdObject, host: string, fallbackUser: string): P
     url,
     handle: `@${user}@${authorHost}`,
     host: authorHost,
+    displayName: own ? author.displayName : null,
     text,
     topics: hashtags(note),
     // Read off the note, not the activity: the pictures belong to the object the
@@ -282,6 +311,23 @@ function articleText(note: JsonLdObject, summary: string): string {
   return title || abstract;
 }
 
+/** Same origin and a path under the actor's own — `https://h/users/a/statuses/1` is under `https://h/users/a`. */
+function isUnder(objectId: string, actorId: string): boolean {
+  const object = safeUrl(objectId);
+  const actor = safeUrl(actorId);
+  if (!object || !actor) return false;
+  if (object.origin !== actor.origin) return false;
+  return object.pathname === actor.pathname || object.pathname.startsWith(`${actor.pathname}/`);
+}
+
+function publishedAt(activity: JsonLdObject): number {
+  const object = activity.object;
+  const inner =
+    typeof object === 'object' && object !== null ? (object as JsonLdObject).published : undefined;
+  const value = typeof inner === 'string' ? inner : activity.published;
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+}
+
 function authorNameFrom(actorId: string | null): string | null {
   if (!actorId) return null;
   const url = safeUrl(actorId);
@@ -296,25 +342,49 @@ function authorNameFrom(actorId: string | null): string | null {
  * caller can tell "this account has nothing public" from "we never got a
  * response" — and say so, instead of rendering an empty list either way.
  */
-export async function readOutbox(host: string, user: string): Promise<OutboxRead> {
-  const actor = await resolveActor(host, user);
+export async function readOutbox(
+  host: string,
+  user: string,
+  options: FediverseReadOptions = {}
+): Promise<OutboxRead> {
+  const actor = await resolveActor(host, user, options);
   if (typeof actor === 'string') return { ok: false, problem: actor };
 
   const outboxUrl = typeof actor.outbox === 'string' ? actor.outbox : null;
   if (!outboxUrl) return { ok: false, problem: 'unsupported' };
   if (safeUrl(outboxUrl)?.hostname.toLowerCase() !== host) return { ok: false, problem: 'unsupported' };
 
-  const items = await outboxItems(outboxUrl);
+  const items = await outboxItems(outboxUrl, options);
   if (typeof items === 'string') return { ok: false, problem: items };
 
-  const considered = items.slice(0, MAX_ITEMS);
+  // Newest first before cutting. Mastodon pages already are; an inline
+  // collection (Matters) promises no order at all, and slicing an oldest-first
+  // list would read someone's first forty posts forever and never their new one.
+  const considered = [...items]
+    .sort((a, b) => (publishedAt(b) || 0) - (publishedAt(a) || 0))
+    .slice(0, MAX_ITEMS);
+
+  const author: OutboxAuthor = {
+    actorId: typeof actor.id === 'string' ? actor.id : null,
+    user:
+      typeof actor.preferredUsername === 'string' && actor.preferredUsername.trim()
+        ? actor.preferredUsername.trim()
+        : user,
+    displayName: cleanDisplayName(actor.name),
+  };
+
   const found: ParsedNote[] = [];
   for (const activity of considered) {
-    const note = noteFrom(activity, host, user);
+    const note = noteFrom(activity, host, author);
     if (note) found.push(note);
   }
 
-  return { ok: true, notes: dedupeByUrl(found), sampled: considered.length };
+  return {
+    ok: true,
+    notes: dedupeByUrl(found),
+    sampled: considered.length,
+    window: windowOf(considered.map(publishedAt)),
+  };
 }
 
 /**

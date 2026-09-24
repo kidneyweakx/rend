@@ -13,3 +13,4 @@ export * from './schemas';
 export * from './soften';
 export * from './sources';
 export * from './topics';
+export * from './fediverse';

@@ -102,3 +102,22 @@ export function noInvalidations(): {
 } {
   return { authorIds: [], postIds: [], resetReservoir: false };
 }
+
+/** One row in each device-fetch table, so "every table" tests cover them too. */
+export async function seedDeviceFetchRows(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  postId = 'dev:seed'
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO device_source_state (profile_key, source_id, last_run_at, next_run_at)
+     VALUES (?, 'tag:klog.example:%E8%B2%93', 1, 1)`,
+    [profileKey]
+  );
+  await db.runAsync(
+    `INSERT INTO device_imports
+       (profile_key, source_id, object_id, url, post_id, created_at, imported_at)
+     VALUES (?, 'tag:klog.example:%E8%B2%93', 'https://klog.example/1', 'https://klog.example/@a/1', ?, 1, 1)`,
+    [profileKey, postId]
+  );
+}

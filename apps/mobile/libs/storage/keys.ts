@@ -46,7 +46,8 @@ export const PREF_KEYS = {
 
 /** Instance `xrend.cache` — regenerable. Settings → 清掉快取 wipes exactly this. */
 export const CACHE_KEYS = {
-  feed: 'feed.page1.v1',
+  /** The server's last `mode` and when it said it — see `libs/feed/server-mode.ts`. */
+  serverMode: 'feed.serverMode.v1',
   draft: 'compose.draft.v1',
   draftCategory: 'compose.draft.category.v1',
   draftTopics: 'compose.draft.topics.v1',

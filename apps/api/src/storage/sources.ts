@@ -6,7 +6,13 @@
 // in R2 while `post_sources` supplies the authoritative per-source post index.
 
 import type { PostCategory, SourceProblem, SourceRef } from '@repo/core';
-import { formatSource, isPostCategory, parseSourceId, sourceId } from '@repo/core';
+import {
+  formatSource,
+  isPostCategory,
+  isTransientProblem,
+  parseSourceId,
+  sourceId,
+} from '@repo/core';
 import { listSourcePostIds } from './posts';
 import type { Store } from './store';
 
@@ -81,20 +87,79 @@ export async function registerSource(
   return standing;
 }
 
-/** Record exactly how the last fetch went for UI and scheduling. */
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+/** First wait after a transient failure: one cron interval. */
+export const BACKOFF_TRANSIENT_BASE_MS = 15 * MINUTE;
+/** A host that has been down or refusing us for hours is asked four times a day, not less. */
+export const BACKOFF_TRANSIENT_CAP_MS = 6 * HOUR;
+/**
+ * `auth_required`, `not_found`, `unsupported`: the server gave a real answer
+ * and it was no. Asking again in fifteen minutes will not change a config
+ * decision or bring an account back; once a day notices when it does.
+ */
+export const BACKOFF_PERMANENT_MS = 24 * HOUR;
+
+/**
+ * How long to leave a source alone after its `failures`-th consecutive failure.
+ *
+ * Transient (`unreachable` — timeout, 429, 5xx) doubles from 15 minutes to a
+ * 6-hour ceiling: a rate limit is the host asking us to slow down, and the
+ * worst response to one is to come straight back. Anything else is a refusal
+ * that retrying will not fix, so it waits a day. `empty` is not a failure and
+ * never reaches here.
+ */
+export function backoffFor(problem: SourceProblem, failures: number): number {
+  if (!isTransientProblem(problem)) return BACKOFF_PERMANENT_MS;
+  const exponent = Math.max(0, Math.min(failures - 1, 16));
+  return Math.min(BACKOFF_TRANSIENT_CAP_MS, BACKOFF_TRANSIENT_BASE_MS * 2 ** exponent);
+}
+
+/**
+ * Record exactly how the last fetch went for UI and scheduling.
+ *
+ * `failed` is whether the read itself failed, which is not the same as
+ * `problem` being set: `empty` is a successful read that found nothing, and
+ * resets the backoff like any other success. A failure sets `retry_after` from
+ * the failure count *including this one*, read and written in one statement so
+ * two overlapping runs cannot both compute from the same stale count.
+ */
 export async function recordSourceRun(
   store: Store,
   id: string,
-  result: { imported: number; problem: SourceProblem | null },
+  result: { imported: number; problem: SourceProblem | null; failed?: boolean },
   now: number
 ): Promise<void> {
-  await store.db
+  if (!result.failed || !result.problem) {
+    await store.db
+      .prepare(
+        `UPDATE sources
+         SET last_run_at = ?, last_imported = ?, last_problem = ?,
+             consecutive_failures = 0, retry_after = 0
+         WHERE id = ?`
+      )
+      .bind(now, result.imported, result.problem, id)
+      .run();
+    return;
+  }
+
+  const problem = result.problem;
+  const row = await store.db
     .prepare(
       `UPDATE sources
-       SET last_run_at = ?, last_imported = ?, last_problem = ?
-       WHERE id = ?`
+       SET last_run_at = ?1, last_imported = ?2, last_problem = ?3,
+           consecutive_failures = consecutive_failures + 1
+       WHERE id = ?4
+       RETURNING consecutive_failures`
     )
-    .bind(now, result.imported, result.problem, id)
+    .bind(now, result.imported, problem, id)
+    .first<{ consecutive_failures: number }>();
+  if (!row) return;
+
+  await store.db
+    .prepare('UPDATE sources SET retry_after = ? WHERE id = ?')
+    .bind(now + backoffFor(problem, row.consecutive_failures), id)
     .run();
 }
 
@@ -185,28 +250,83 @@ export interface ScheduledSource extends StoredSource {
   label: string;
 }
 
-/** Registered sources most overdue for a run; never-run entries come first. */
-export async function dueSources(store: Store, wanted: number): Promise<ScheduledSource[]> {
+/**
+ * How far past the budget `dueSources` looks for sources on hosts it has not
+ * already picked. Bounded, so a registry dominated by one host costs a few more
+ * rows rather than a scan — the rest simply wait for the next round.
+ */
+const DUE_LOOKAHEAD = 4;
+
+/**
+ * Registered sources most overdue for a run; never-run entries come first.
+ *
+ * Two things keep a source out even when it is overdue:
+ *
+ *   - its backoff (`retry_after`) has not expired — see {@link backoffFor};
+ *   - another source on the same host was already picked this round, or the
+ *     caller says that host is taken (`busyHosts`, the operator's own sources).
+ *     matters.town blocks bursts, and twelve subscriptions to twelve Matters
+ *     authors would otherwise be twelve back-to-back reads of one server — each
+ *     of which is already three or four requests. One per host per round
+ *     spreads them across rounds instead; the skipped ones stay the stalest
+ *     and go first next time, so nobody starves.
+ */
+export async function dueSources(
+  store: Store,
+  wanted: number,
+  { now = Date.now(), busyHosts = [] }: { now?: number; busyHosts?: readonly string[] } = {}
+): Promise<ScheduledSource[]> {
+  if (wanted <= 0) return [];
   const { results } = await store.db
     .prepare(
       `SELECT ${SOURCE_COLUMNS}
        FROM sources
+       WHERE retry_after <= ?
        ORDER BY COALESCE(last_run_at, 0), id
        LIMIT ?`
     )
-    .bind(wanted)
+    .bind(now, wanted * DUE_LOOKAHEAD)
     .all<SourceRow>();
 
-  return results.flatMap((row) => {
+  const hosts = new Set(busyHosts.map((host) => host.toLowerCase()));
+  const picked: ScheduledSource[] = [];
+  for (const row of results) {
+    if (picked.length >= wanted) break;
     const source = fromRow(row);
-    return source ? [{ ...source, label: formatSource(source.ref) }] : [];
-  });
+    if (!source) continue;
+    const host = source.ref.host.toLowerCase();
+    if (hosts.has(host)) continue;
+    hosts.add(host);
+    picked.push({ ...source, label: formatSource(source.ref) });
+  }
+  return picked;
 }
 
 /** Total registrations, used for honest scheduler backlog copy. */
 export async function countSources(store: Store): Promise<number> {
   const row = await store.db.prepare('SELECT COUNT(*) AS n FROM sources').first<{ n: number }>();
   return row?.n ?? 0;
+}
+
+/**
+ * The registry split the way the scheduler's log has to report it: sources
+ * resting on a backoff are not the same as sources that were due and did not
+ * fit, and folding them into one `deferred` number would make a host outage
+ * look like a budget problem, or the other way round.
+ */
+export async function countSourceBacklog(
+  store: Store,
+  now: number
+): Promise<{ registered: number; backingOff: number }> {
+  const row = await store.db
+    .prepare(
+      `SELECT COUNT(*) AS registered,
+              COALESCE(SUM(CASE WHEN retry_after > ? THEN 1 ELSE 0 END), 0) AS backing_off
+       FROM sources`
+    )
+    .bind(now)
+    .first<{ registered: number; backing_off: number }>();
+  return { registered: row?.registered ?? 0, backingOff: row?.backing_off ?? 0 };
 }
 
 export interface SourcePostWindow {

@@ -15,7 +15,8 @@ import {
   type ProfileKeyStore,
 } from "./profile";
 import { ALGORITHM_TABLES } from "./schema";
-import { createTestDatabase, makeCandidate, makePost } from "./test-helpers";
+import {
+  seedDeviceFetchRows, createTestDatabase, makeCandidate, makePost } from "./test-helpers";
 import { mergeCandidates } from "./reservoir";
 
 function createStore(initial: Record<string, string> = {}): ProfileKeyStore {
@@ -136,7 +137,7 @@ describe("clearProfile", () => {
         `INSERT INTO inbox_items (profile_key, post_id, cup_ids, primary_cup_id, created_at)
          VALUES (?, 'p', '["cup"]', 'cup', 1)`,
         [profileKey],
-      );
+      );      await seedDeviceFetchRows(db, profileKey);
     }
 
     await clearProfile(db, "account:u_a");

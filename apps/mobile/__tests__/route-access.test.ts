@@ -36,9 +36,13 @@ describe('先看看 (guest)', () => {
   });
 
   test('cannot write', () => {
-    const access = routeAccess(GUEST);
-    expect(access.compose).toBe(false);
-    expect(access.addSource).toBe(false);
+    expect(routeAccess(GUEST).compose).toBe(false);
+  });
+
+  test('can add a source that lives on this phone', () => {
+    // A device source is this phone's list, not an account's; only handing
+    // one to xrend needs a session, and the add screen decides that.
+    expect(routeAccess(GUEST).addSource).toBe(true);
   });
 
   test('can still reach sign-in', () => {

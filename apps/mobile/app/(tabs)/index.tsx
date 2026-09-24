@@ -11,6 +11,8 @@ import {
   FeedError,
   FeedLoading,
   FeedModelFallback,
+  FeedStale,
+  FeedThin,
 } from "../../components/feed/FeedStates";
 import { NightSnackBanner } from "../../components/feed/NightSnackBanner";
 import { PostCard } from "../../components/feed/PostCard";
@@ -101,6 +103,14 @@ export default function FeedScreen() {
       ? state.diagnostics.fallback.reason
       : null;
   const contentPadding = tabBarBottomPad(insets) + Spacing.xxl;
+  const stale = state.error !== null && state.posts.length > 0;
+  // Fewer than a page left, nothing more locally, and the cup's own filters
+  // are why. A thin feed for any other reason is just a quiet day.
+  const thin =
+    filteredByCup &&
+    state.posts.length > 0 &&
+    state.posts.length < 20 &&
+    state.nextCursor === null;
 
   return (
     <View
@@ -140,7 +150,9 @@ export default function FeedScreen() {
         }
         ListHeaderComponent={
           <View style={styles.listHeader}>
+            {stale ? <FeedStale onRetry={() => void refresh(true)} /> : null}
             {fallbackReason ? <FeedModelFallback reason={fallbackReason} /> : null}
+            {thin ? <FeedThin onAdjust={() => router.push("/(tabs)/cups")} /> : null}
             {state.mode === "night_snack" ? <NightSnackBanner /> : null}
           </View>
         }

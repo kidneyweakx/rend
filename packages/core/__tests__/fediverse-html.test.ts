@@ -3,7 +3,7 @@ import { htmlToText } from '../src/fediverse/html';
 
 describe('htmlToText', () => {
   test('turns paragraphs into blank-line-separated text', () => {
-    expect(htmlToText('<p>第一段</p><p>第二段</p>')).toBe('第一段\n第二段');
+    expect(htmlToText('<p>第一段</p><p>第二段</p>')).toBe('第一段\n\n第二段');
   });
 
   test('turns <br> into a single newline', () => {

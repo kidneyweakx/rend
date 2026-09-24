@@ -12,6 +12,7 @@ import {
 } from "../cups/store";
 import { ALGORITHM_TABLES } from "../algorithm/schema";
 import {
+  seedDeviceFetchRows,
   createTestDatabase,
   makeCandidate,
   makePost,
@@ -83,7 +84,7 @@ async function seedAlgorithmState(
        (profile_key, post_id, cup_ids, primary_cup_id, created_at)
      VALUES (?, ?, ?, ?, 1)`,
     [profileKey, post.id, JSON.stringify([`cup-${suffix}`]), `cup-${suffix}`],
-  );
+  );  await seedDeviceFetchRows(db, profileKey);
 }
 
 async function countRows(

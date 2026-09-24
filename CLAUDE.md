@@ -17,7 +17,7 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 
 | Path | Purpose |
 |------|---------|
-| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`fediverse/`（聯邦讀取器＋匯入規則，Worker cron 與手機共用）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
 | `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
 | `apps/api/migrations/` | D1 schema。**唯一的 source of truth** —— 測試用的 `__tests__/fake-d1.ts` 直接讀這裡的 `.sql` 跑進 `bun:sqlite`，所以 schema 跟程式漂開會直接紅 |
 | `apps/mobile/` | Expo Router App |
@@ -26,7 +26,8 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 | `apps/mobile/constants/DesignSystem.ts` | `Spacing` `Radius` `Typography` `Shadow` `Motion` `Size`。靜態 token，**沒有顏色** |
 | `apps/mobile/libs/storage/` | MMKV。`prefs`（帳號＋設定，不會被清）與 `cache`（feed 快照＋草稿，可以清） |
 | `apps/mobile/libs/i18n/` | 扁平 dotted-key JSON。`zh-Hant.json` 是 source of truth |
-| `apps/mobile/libs/api/` | 唯一會發 request 的地方 |
+| `apps/mobile/libs/api/` | 唯一會打 xrend API 的地方 |
+| `apps/mobile/libs/fediverse/` | 手機直拉聯邦來源（預設）。唯一會直接打別人站台的地方，見〈聯邦訂閱〉 |
 | `apps/web/` | SvelteKit，`adapter-static`、全預先渲染、**零 client JS**。落地頁、隱私政策、支援、使用條款。由 `apps/api` 那個 Worker 當靜態資源提供，不是獨立部署 —— 見下面〈網站與 Worker 共用一個網域〉 |
 | `tsconfig.base.json` | 根目錄唯一一份 tsc 設定，core 和 api 用相對路徑 extends |
 
@@ -341,6 +342,9 @@ bun run ios
 | 某些訂閱好像永遠不更新 | 每輪只跑 `USER_SOURCES_PER_RUN` 個，看 log 的 `deferred` |
 | 同一篇文章出現兩次 | Matters 一篇會發 `Article` 加一個給 Threads 的 companion `Note`，id 不同 `url` 相同。`dedupeByUrl` 挑 `Article`（**不是挑比較長的 —— companion 反而比較長**），跨輪則靠 `fediverse/urls/` 那個 marker |
 | 訂閱畫面晚上變很空 | 那是宵夜模式，`SourcePostsResponse.mode` 會是 `night_snack` |
+| 手機直拉的來源一直沒新貼文 | 設定 → Fediverse 來源看狀態列。`auth_required` 等永久錯誤 24 小時才重試；一輪只讀 8 個、同 host 2 個，其餘排下一輪 |
+| 刪掉的聯邦貼文還在 | 輪詢不收推播，要等下一次讀取的時間窗涵蓋到它。窗外的只能等候選庫 48 小時過期 |
+| 下拉刷新拿不到新貼文 | refresh 必須是 `direction: 'head'`（lane cursor 送 null）；tail cursor 只會往舊的走 |
 | 連結帳號的路由 404 | `MASTODON_LINK_REDIRECT_URI` 沒設 |
 | App 變紅色 | 暴力模式開著。設定 →「暴力模式」關掉 |
 | 開了暴力模式但沒有沒降溫的貼文 | 要等下一輪 cron。舊的那些當初就被擋掉了，不會回溯補進來 |
@@ -447,7 +451,10 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 **出去** —— WebFinger + Person actor + inbox/outbox + HTTP Signature。Mastodon 或有開聯邦的 Threads 帳號可以直接追蹤 `@u8d9b9551@你的網域`，發文會簽章推送到每個 follower 的 inbox。
 
-**進來** —— cron 從設定好的 hashtag 來源拉公開貼文，讓新站台第一天就有東西可以滑。
+**進來** —— 兩條路，讀取器與匯入規則是同一份（`packages/core/src/fediverse/`）：
+
+- **手機直拉（預設）**：使用者自己加的來源由手機讀，清單只在手機上，xrend 不知道。見下面〈聯邦訂閱〉。
+- **伺服器 cron**：operator 的預設來源，以及使用者選擇「交給 xrend 代抓」的來源，讓新站台第一天就有東西可以滑。
 
 `FEDIVERSE_DOMAIN` 沒設的話**整組關掉**（所有 AP 路由 404、cron 什麼都不做）。這是故意的：actor 文件裡的每個 id 都帶主機名，用錯的主機名發出去，別的伺服器會抓走、快取，然後再也連不上。
 
@@ -494,7 +501,12 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 ### 聯邦訂閱（`apps/api/src/routes/sources.ts`、`app/(tabs)/sources.tsx`）
 
-使用者自己加來源，讀進來的東西一樣過同一道門。
+使用者自己加來源，讀進來的東西一樣過同一道門。**來源放在哪是每個來源各自選的**（spec §23）：
+
+- **手機直拉（預設，訪客只有這個）**：`libs/fediverse/`。清單在 MMKV prefs、依 `localProfileKey` 分區；run state 與 `device_imports` 在 SQLite。貼文 id 前綴 `dev:`、delivery reason 帶 `via: 'device'` —— **不可以被算進伺服器 lane 的 `need`**，否則請求大小會洩漏你私下讀了多少。沒有伺服器身分，所以卡片沒有反應列、選單只有「不看這個作者」（本機 author avoid）。
+- **交給 xrend 代抓**：下面這些規則。
+
+兩邊都用「覆蓋時間窗」對帳（`core/fediverse/window.ts`）：輪詢收不到 `Delete`，所以一次讀取的時間範圍內消失或被改成不收的貼文要撤下，改過的就地更新；窗外不推論。
 
 - **沒探測過就不給訂。** `POST /v1/sources/probe` 會真的去抓一次，回報 `readable`、`problem`、`sampled`/`usable`。這不是謹慎，是誠實：g0v.social 的 tag 永遠是 `auth_required`，憑感覺給一顆訂閱鈕等於發一列永遠空著的東西給人，而且看起來像 xrend 壞了。
 - **`usable: 0` 但 `readable: true` 照樣可以訂。** 安靜的帳號不是壞掉的帳號，畫面照實說。

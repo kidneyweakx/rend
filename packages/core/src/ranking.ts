@@ -92,7 +92,9 @@ export type HardFilterReason =
   | "blocked"
   | "dismissed"
   | "explore_at_zero"
-  | "night_snack";
+  | "night_snack"
+  /** Uncooled 暴力模式 content, for a reader who does not have the mode on. */
+  | "raw";
 
 export interface HardFilterDrop {
   candidate: RankableCandidate;

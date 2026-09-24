@@ -335,3 +335,36 @@ describe("runLocalPipeline", () => {
     },
   );
 });
+
+describe("device-fetched supply", () => {
+  const remote = {
+    objectId: "https://klog.example/users/a/statuses/1",
+    handle: "@a@klog.example",
+    host: "klog.example",
+    url: "https://klog.example/@a/1",
+  };
+
+  test("one remote post reached twice is one card, the server's copy, with both reasons", async () => {
+    const fromServer = post("p_server", { remote });
+    const fromPhone = post("dev:abc", { remote });
+    const result = await runLocalPipeline(
+      [
+        entry(fromPhone, [{ kind: "subscribed_source", sourceId: "tag:klog.example:x", via: "device" }]),
+        entry(fromServer, [{ kind: "explore" }]),
+      ],
+      cup(),
+      { now: NOW },
+    );
+    expect(result.ranked.map((item) => item.id)).toEqual(["p_server"]);
+  });
+
+  test("raw posts are dropped unless 暴力模式 is on", async () => {
+    const raw = post("dev:raw", { raw: true, heat: { score: 0.9, level: "hot", signals: [] } });
+    const off = await runLocalPipeline([entry(raw)], cup(), { now: NOW });
+    expect(off.ranked).toEqual([]);
+    expect(off.dropped).toEqual([{ postId: "dev:raw", reason: "raw" }]);
+
+    const on = await runLocalPipeline([entry(raw)], cup(), { now: NOW, violentMode: true });
+    expect(on.ranked.map((item) => item.id)).toEqual(["dev:raw"]);
+  });
+});

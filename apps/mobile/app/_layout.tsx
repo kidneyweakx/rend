@@ -90,8 +90,9 @@ function RootNavigator() {
           <Stack.Screen name="source/[id]" options={{ title: t('sources.title') }} />
         </Stack.Protected>
 
-        {/* Adding one writes to an account, so this is the only one that needs
-            a session. The 訂閱 tab sends a guest to sign-in instead. */}
+        {/* Same gate as the tabs: a guest can add a source this phone reads by
+            itself. Only the "let xrend fetch it" option needs a session, and
+            the add screen decides that, not the navigator. */}
         <Stack.Protected guard={access.addSource}>
           <Stack.Screen name="source/add" options={{ title: t('sources.add.title') }} />
         </Stack.Protected>

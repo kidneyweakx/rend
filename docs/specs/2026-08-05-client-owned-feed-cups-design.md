@@ -1532,7 +1532,7 @@ harness；**跑出通過與否的那個數字不能委派** —— 沒有人能�
 | 6 | lane 靜默停在熱窗邊界 | **每 lane 回報量出來的 `coveredSince`** | 跟搜尋同一條規則：靜默截斷再讓畫面看起來完整就是假資料 |
 | 7 | MMKV 首屏 snapshot（五段 cache key，SQLite ready 後重新驗證） | **MMKV viewport／SQLite reservoir，語意不重疊** | 原設計是快取的快取；viewport 沒有競爭對手就不用對帳 |
 | 8 | Reservoir 500 | **2000** | 庫存越深同步越少；這也是 SQLite 而非 MMKV 承接候選庫的理由 |
-| 9 | 聯邦拉取方式未表態 | **第一版做 A（Server cron），§5.6 為 B（裝置直拉／離線模式）背書但不實作** | ingest policy 搬進 core、response shape 對齊本地 fetcher，之後轉 B 不用重寫 pipeline |
+| 9 | 聯邦拉取方式未表態 | **第一版做 A（Server cron），§5.6 為 B（裝置直拉／離線模式）背書但不實作** | **2026-09-24 已被 §23 推翻：B 成為預設，A 留作選項。** ingest policy 搬進 core、response shape 對齊本地 fetcher，之後轉 B 不用重寫 pipeline |
 | 10 | Phase 0 未說明失敗後果 | **Blocking day 1，且明文寫出 gate 沒過時第一版是什麼** | 語意加料是杯子主體；plan B 要先寫下來而不是臨時決定 |
 | 11 | Following lane 含 private `author_follows` | **第一版只收聯邦 actor，不建站內追蹤關係** | 非對稱追蹤是 engagement 動態的基質，在反炎上產品裡要刻意決定；站內加權改用本地 `person` topping |
 | 12 | dwell observation 產生 pending suggestion | **完全不觀察停留；建議只從「多一點」即時算出** | 原設計沒有定義「概念」怎麼從貼文推導，而建議句是一個關於使用者行為的事實宣稱；且 §14.1 已經在做同一件事 |
@@ -1590,6 +1590,64 @@ implementation plan 的輸入。
 
 實作過程中會出現的參數（48 小時窗、24 小時半衰期、40／20 門檻、2000 上限）都標成
 `scoringVersion` 涵蓋的常數，是拿實際到貨速率調的旋鈕，不是需要回頭重開的設計決策。
+
+### 21.5 2026-09-24：裝置直拉成為預設（推翻 §21.2 #9）
+
+見 §23。
+
+---
+
+## 23. 裝置直拉（§5.6 B）成為預設，伺服器代抓（A）留作選項
+
+### 23.1 決定
+
+使用者要的是 RSS reader 的機制：**我訂什麼，只有我的手機知道。** 所以聯邦來源預設由手機
+自己讀，xrend 伺服器從頭到尾不知道那份清單；想要「App 關著也更新」的人可以把個別來源交給
+xrend 代抓。選擇是**每個來源各自**的，設定頁的「新的來源由誰去抓」只決定新來源的預設，
+已經加的留在原處、可在來源頁個別搬（手機 → xrend 會先明講 xrend 將因此知道）。
+
+訪客沒有帳號可以掛伺服器訂閱，所以訪客的來源一律在手機上 —— 這也讓「先看看」第一次能加來源。
+
+### 23.2 §5.6 列的代價，逐條怎麼處理
+
+| 代價 | 處理 |
+|---|---|
+| N 台裝置 × M 個來源直接敲別人的站 | 每來源最短 15 分鐘、下拉刷新最短 2 分鐘；一輪最多 8 個、同一 host 最多 2 個、host 內循序；失敗退避（暫時性 15→30→…→6h，永久性 24h）。延後的數量畫面照講 |
+| 沒有跨裝置共用的 dedupe | 本地 `device_imports` 以 object id **和** canonical URL 去重（Matters 的 Article＋companion Note）；伺服器也送來同一篇時，管線以 `remote.url` 收成一張卡，留伺服器那份 |
+| 裝置上要重做 ingest policy | 不重做：讀取器與 `prepareRemoteNote` 已搬進 `packages/core/src/fediverse/`，Worker cron 與手機跑同一份 |
+| 耗電 | 只在前景刷新時跑，沒有背景輪詢 |
+| 使用者 IP 暴露給每個來源站 | 無法消除，設定頁與加來源畫面**明寫**，這是選 A 的理由之一 |
+| 收不到 `Delete` 推播 | 以「覆蓋時間窗」對帳（`core/fediverse/window.ts`）：一次讀取頁面的最舊與最新時間之間，先前匯入卻不在這次結果裡的就撤下；還在但內容改了就就地更新。窗外不做推論。伺服器 cron 用同一套規則補上了原本「只加不刪」的洞 |
+
+### 23.3 不變式
+
+- **伺服器 lane 的 `need` 看不到裝置供應。** 裝置抓的貼文帶 `via: 'device'` 的 delivery reason，
+  reason key 前綴 `device:`，`countLaneInventory` 不歸入任何 lane。否則請求大小會隨你私下讀了
+  多少而下降 —— 那正是裝置直拉要藏的東西（§4.1）。
+- **raw 預設拒絕。** 手機只在帳號開了暴力模式時才收 hot 貼文；管線對任何 `raw` 貼文，
+  沒開模式就丟（`HardFilterReason: 'raw'`），關掉模式立即生效。
+- **宵夜模式仍是伺服器說了算。** 裝置貼文跟伺服器貼文走同一個 mode 過濾；沒同步成功時，
+  手機可以依自己的時鐘**進入**宵夜，但不能自己**離開**（取上次伺服器答案與裝置時鐘的較嚴者）。
+- **裝置貼文沒有伺服器身分**（id 前綴 `dev:`）：不顯示反應列、沒有檢舉；選單唯一的動作是
+  「不看這個作者」—— 本機、全部杯子的 author avoid rule。
+- **撤回不等於遺忘。** `removePosts()` 不動 `device_imports`，否則下一次讀取會把撤下的貼文當新的收回來。
+- **只搬宣告狀態。** 訪客註冊時，手機來源清單跟杯子一起搬（§6.1.1 的 sheet 會列出來源名稱）；
+  run state 與匯入紀錄屬於候選庫，不搬。刪除帳號時清單一併刪除；「重置我的演算法」不刪
+  （跟伺服器訂閱一樣屬於取得關係，§13.3）。
+
+### 23.4 同時修掉的
+
+- **refresh 永遠拿不到更新的貼文。** 伺服器只由新到舊單向分頁，而 client 每次都送已儲存的
+  cursor；lane 一旦 `exhausted` 也不再問。改成 refresh 是 head sync（lane cursor 送 null、
+  每條 lane 至少要 20 篇、exhausted 也照問），分頁才走 tail；head 回來時保留仍有效的 tail cursor。
+  已知代價：兩次 refresh 之間若超過一頁新內容，中間那段會被跳過 —— 候選庫是窗，不是檔案庫。
+- **任何伺服器都能刪任何匯入的貼文**（inbox `Delete` 的擁有者檢查是恆真式）→ 改為比對簽章者；
+  支援 actor 自刪與 `Update`。
+- 來源退避（migration 0008）、同 host 每輪一個、訂閱只讀一次、`htmlToText` 對超界實體會丟
+  RangeError、Misskey 作者名讀成內部 id、Matters inline outbox 讀到最舊 40 篇、未來時間戳置頂、
+  authorized-fetch 站的 outbox 改走同一人的 Mastodon API、自己串文的回覆不再被丟。
+- 離線／同步失敗但有快取時的 stale 提示、回前景同步、換杯後顯示該杯上次畫面、分頁同步 60 秒冷卻、
+  compose 的宵夜判斷改讀上次伺服器 mode（原本讀一個已經沒人寫的快取）。
 
 ---
 

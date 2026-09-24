@@ -123,9 +123,16 @@ export function parseAcct(input: string): { user: string; host: string } | null 
   const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? safeUrl(raw) : null;
   if (url) {
     const segments = url.pathname.split('/').filter(Boolean);
-    const last = segments.at(-1);
-    if (!last) return null;
-    return finishAcct(last.replace(/^@/, ''), url.hostname);
+    // A status URL (`/@user/1234`, `/users/user/statuses/1234`) names its
+    // author before the post id, so the last segment is the wrong one to read.
+    const mention = segments.find((segment) => segment.startsWith('@'));
+    const usersAt = segments.indexOf('users');
+    const name =
+      mention ??
+      (usersAt >= 0 ? segments[usersAt + 1] : undefined) ??
+      segments.at(-1);
+    if (!name) return null;
+    return finishAcct(name.replace(/^@/, ''), url.hostname);
   }
 
   const acct = raw.replace(/^acct:/i, '').replace(/^@/, '');

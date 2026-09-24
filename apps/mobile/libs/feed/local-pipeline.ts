@@ -11,6 +11,7 @@ import {
   type Similarity,
 } from "@repo/core";
 import type { ReservoirEntry } from "../algorithm/types";
+import { isDeviceFetchedPost } from "../fediverse/device-fetch";
 import {
   cosineSimilarity,
   type EmbeddingAdapter,
@@ -52,6 +53,13 @@ export interface LocalPipelineOptions {
     Partial<Pick<EmbeddingAdapter, "embedRules">>;
   limit?: number;
   semanticAvoidThreshold?: number;
+  /**
+   * 暴力模式. Default-deny: without it a `raw` post is dropped here whatever
+   * put it in the reservoir. The server already withholds raw posts from an
+   * account without the mode; this is the same rule for the posts the phone
+   * fetched itself, and a second lock for a mode someone just turned off.
+   */
+  violentMode?: boolean;
 }
 
 export interface LocalPipelineResult {
@@ -296,6 +304,42 @@ function limited<T>(items: T[], limit: number | undefined): T[] {
 }
 
 /** Rank a reservoir batch locally without exposing rendering-only post fields to core. */
+/**
+ * One card per remote post, whichever way it arrived.
+ *
+ * The same Mastodon status can reach the reservoir twice — once down a server
+ * lane and once through a source this phone reads itself — under two ids,
+ * because the server and the phone each name their own copy. Keyed by the
+ * canonical URL the author's server gave it. The server's copy wins: it is the
+ * one that can be reacted to and reported. Every delivery reason is kept, so
+ * the card still says all the ways it came.
+ */
+export function collapseRemoteDuplicates(
+  entries: readonly ReservoirEntry[],
+): ReservoirEntry[] {
+  const byUrl = new Map<string, ReservoirEntry>();
+  const result: ReservoirEntry[] = [];
+  for (const entry of entries) {
+    const url = entry.post.remote?.url;
+    if (!url) {
+      result.push(entry);
+      continue;
+    }
+    const existing = byUrl.get(url);
+    if (!existing) {
+      const copy = { ...entry, deliveryReasons: [...entry.deliveryReasons] };
+      byUrl.set(url, copy);
+      result.push(copy);
+      continue;
+    }
+    const preferIncoming =
+      isDeviceFetchedPost(existing.post) && !isDeviceFetchedPost(entry.post);
+    if (preferIncoming) existing.post = entry.post;
+    existing.deliveryReasons.push(...entry.deliveryReasons);
+  }
+  return result;
+}
+
 export async function runLocalPipeline(
   entries: readonly ReservoirEntry[],
   cup: Cup,
@@ -307,7 +351,11 @@ export async function runLocalPipeline(
     allowedCategoriesAt(mode === "night_snack"),
   );
   const modeDropped: LocalDroppedDiagnostic[] = [];
-  const usableEntries = entries.filter((entry) => {
+  const usableEntries = collapseRemoteDuplicates(entries).filter((entry) => {
+    if (entry.post.raw && !options.violentMode) {
+      modeDropped.push({ postId: entry.post.id, reason: "raw" });
+      return false;
+    }
     if (allowedCategories.has(entry.post.category)) return true;
     modeDropped.push({ postId: entry.post.id, reason: "night_snack" });
     return false;

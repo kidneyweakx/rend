@@ -18,7 +18,12 @@ export interface RouteAccess {
   compose: boolean;
   /** 站台目錄 and one source's posts. Public content, but reached from a tab. */
   browseSources: boolean;
-  /** Adding a source writes to an account. */
+  /**
+   * Adding a source. Open to a guest since sources can live on the device
+   * (`libs/fediverse`): the list is this phone's, not an account's. Registering
+   * one with the server still needs an account, and the add screen only offers
+   * that option to someone signed in.
+   */
   addSource: boolean;
   signIn: boolean;
 }
@@ -37,7 +42,7 @@ export function routeAccess({
     // Same gate as the tabs, not `signedIn`: these are public, and a guest gets
     // to them from the 訂閱 tab. Not ungated, for the reason at the top.
     browseSources: inside,
-    addSource: signedIn,
+    addSource: inside,
     signIn: !signedIn,
   };
 }

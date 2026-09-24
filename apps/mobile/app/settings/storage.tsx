@@ -16,7 +16,6 @@ import {
   localProfileKey,
   openAlgorithmDatabase,
 } from "../../libs/algorithm";
-import { clearFeedCache } from "../../libs/feed/feed-cache";
 import { invalidateFeed } from "../../libs/feed/use-feed";
 import { useI18n, useT } from "../../libs/i18n";
 import { cache, clearCache, prefs, viewport } from "../../libs/storage";
@@ -41,7 +40,6 @@ export default function StorageScreen() {
 
   const handleClearCache = async () => {
     if (cacheCleared || clearing) return;
-    clearFeedCache();
     clearCache();
     setClearing(true);
     try {

@@ -5,7 +5,10 @@ import { Alert, Modal, Pressable, StyleSheet, View } from "react-native";
 import { IconSize, Radius, Size, Spacing } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
 import { blockAuthor, deletePost, reportPost } from "../../libs/api/xrend";
+import { localProfileKey } from "../../libs/algorithm";
 import { useCanWrite } from "../../libs/auth/use-can-write";
+import { avoidAuthorSync, isDeviceFetchedPost } from "../../libs/fediverse";
+import { prefs } from "../../libs/storage";
 import { useT, type TranslationKey } from "../../libs/i18n";
 import { hapticsBridge } from "../../modules/haptics/hapticsBridge";
 import { ThemedButton, ThemedIconButton, ThemedText } from "../themed";
@@ -38,6 +41,10 @@ export function PostMenu({
   const [open, setOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [busy, setBusy] = useState(false);
+  // A post this phone fetched itself has no row on xrend's server: it cannot
+  // be reported or deleted there, and a server block would not stop the phone
+  // fetching the author again. Its menu offers the one thing that is true.
+  const deviceFetched = isDeviceFetchedPost(post);
 
   const close = () => {
     setOpen(false);
@@ -91,6 +98,27 @@ export function PostMenu({
     );
   };
 
+  const confirmAvoidAuthor = () => {
+    close();
+    Alert.alert(
+      t("post.device.avoidAuthor"),
+      t("post.device.avoidAuthor.body", { handle: post.author.handle }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("post.device.avoidAuthor"),
+          style: "destructive",
+          onPress: () => {
+            avoidAuthorSync(prefs, localProfileKey(prefs), post.author.id);
+            hapticsBridge.success();
+            if (onAuthorBlocked) onAuthorBlocked(post.author.id);
+            else onRemoved(post.id);
+          },
+        },
+      ],
+    );
+  };
+
   const confirmDelete = () => {
     close();
     Alert.alert(t("post.deleteConfirm"), undefined, [
@@ -119,8 +147,9 @@ export function PostMenu({
         size={32}
         onPress={() => {
           // Everything in this sheet writes — report, block, delete — so the
-          // gate is on opening it rather than on each row inside.
-          if (!requireAccount()) return;
+          // gate is on opening it rather than on each row inside. A device
+          // post's only action is local, so a guest may use it.
+          if (!deviceFetched && !requireAccount()) return;
           hapticsBridge.tap();
           setOpen(true);
         }}
@@ -176,7 +205,14 @@ export function PostMenu({
               </>
             ) : (
               <>
-                {isMine ? (
+                {deviceFetched ? (
+                  <ThemedButton
+                    label={t("post.device.avoidAuthor")}
+                    onPress={confirmAvoidAuthor}
+                    variant="secondary"
+                    fullWidth
+                  />
+                ) : isMine ? (
                   <ThemedButton
                     label={t("post.delete")}
                     onPress={confirmDelete}
