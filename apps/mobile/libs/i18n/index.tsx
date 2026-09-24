@@ -49,6 +49,16 @@ function readSystemLanguage(): LanguageId {
   return resolveSystemLanguage(getLocales().map((locale) => locale.languageTag));
 }
 
+/**
+ * The language in effect, outside React. For text drawn where no provider is
+ * mounted — a local notification raised from a background wake. Same answer
+ * the provider would give, from the same MMKV preference.
+ */
+export function readLanguageSync(): LanguageId {
+  const preference = readPreferenceSync();
+  return preference === 'auto' ? readSystemLanguage() : preference;
+}
+
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<LanguagePreference>(readPreferenceSync);
   const [systemLanguage] = useState<LanguageId>(readSystemLanguage);

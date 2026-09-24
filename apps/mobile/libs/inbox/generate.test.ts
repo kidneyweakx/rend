@@ -16,7 +16,12 @@ import { setInfoSubscription } from "../algorithm/info-subscriptions";
 import { markShown, mergeCandidates } from "../algorithm/reservoir";
 import { createTestDatabase, makeCandidate, makePost } from "../algorithm/test-helpers";
 import type { AlgorithmDatabase } from "../algorithm/types";
-import { backfillInbox, INBOX_CUP_INTERVAL_MS, matchesTopping } from "./generate";
+import {
+  backfillInbox,
+  backfillInboxItems,
+  INBOX_CUP_INTERVAL_MS,
+  matchesTopping,
+} from "./generate";
 
 const A = "account:u_a";
 const NOW = 1_800_000_000_000;
@@ -148,5 +153,28 @@ describe("matchesTopping", () => {
     expect(matchesTopping(post, coffee)).toBe(true);
     expect(matchesTopping(post, { ...coffee, target: "茶" })).toBe(false);
     expect(matchesTopping(post, { ...coffee, kind: "person", target: "u_cat" })).toBe(true);
+  });
+});
+
+describe("backfillInboxItems", () => {
+  test("returns exactly the items it created, and nothing on a pass that made none", async () => {
+    const db = await createTestDatabase();
+    const cups = oneCup();
+    await subscribe(db, cups);
+    await mergeCandidates(db, A, [makeCandidate(coffeePost("p1"))], NOW);
+
+    const first = await backfillInboxItems(db, A, { avoids: [], cups, mode: "normal", now: NOW });
+    expect(first.map((item) => item.post.id)).toEqual(["p1"]);
+    expect(first[0]?.matched).toEqual([{ cupId: "cup_a", label: "咖啡", toppingId: "coffee" }]);
+
+    // Nothing new for a wake to alert about.
+    expect(
+      await backfillInboxItems(db, A, {
+        avoids: [],
+        cups,
+        mode: "normal",
+        now: NOW + INBOX_CUP_INTERVAL_MS,
+      }),
+    ).toEqual([]);
   });
 });

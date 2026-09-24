@@ -30,7 +30,7 @@ import {
   type ToppingStrength,
 } from "@repo/core";
 import { useNavigation } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import Animated, {
   Easing,
   FadeIn,
@@ -56,6 +56,7 @@ import {
   infoSubscriptionKey,
   useInfoSubscriptions,
 } from "../../libs/inbox/react";
+import { OsAlertSwitch } from "../push/OsAlertSwitch";
 import { CupVisual } from "./CupVisual";
 import { CupSwitcher } from "./CupSwitcher";
 import { CupNameSheet } from "./CupNameSheet";
@@ -518,6 +519,18 @@ export function CupEditor({
 
       <ToppingEditSheet
         info={toppingInfoState(info.state, cup, editingTopping)}
+        osAlert={
+          editingTopping &&
+          info.state.kind === "ready" &&
+          info.state.keys.has(infoSubscriptionKey(cup.id, editingTopping.id)) ? (
+            <OsAlertSwitch
+              on={info.state.osAlertKeys.has(infoSubscriptionKey(cup.id, editingTopping.id))}
+              onChange={(enabled) =>
+                info.setOsAlert(cup.id, editingTopping.id, enabled)
+              }
+            />
+          ) : null
+        }
         onToggleInfo={(enabled) => {
           if (!editingTopping) return;
           void info
@@ -1014,6 +1027,7 @@ function KindButton({
 
 function ToppingEditSheet({
   info,
+  osAlert,
   onCancel,
   onRemove,
   onStrengthChange,
@@ -1023,6 +1037,8 @@ function ToppingEditSheet({
   topping,
 }: {
   info: ToppingInfoState;
+  /** 「也跳系統通知」, when this topping's bell is on (§15.3). */
+  osAlert: ReactNode;
   onToggleInfo: (enabled: boolean) => void;
   onCancel: () => void;
   onRemove: () => void;
@@ -1076,6 +1092,7 @@ function ToppingEditSheet({
             value={info.kind === "ready" && info.on}
             onValueChange={onToggleInfo}
           />
+          {osAlert}
           <ThemedButton
             label={t("cups.topping.remove")}
             onPress={onRemove}

@@ -38,7 +38,7 @@ import {
 } from "@repo/core";
 import { readInfoSubscriptions } from "../algorithm/info-subscriptions";
 import {
-  insertInboxItems,
+  insertInboxItemsReturning,
   readInboxPostIds,
   readLatestInboxAtByCup,
   type InboxMatch,
@@ -213,8 +213,17 @@ export async function backfillInbox(
   profileKey: string,
   input: InboxBackfillInput,
 ): Promise<number> {
+  return (await backfillInboxItems(db, profileKey, input)).length;
+}
+
+/** `backfillInbox`, returning the items it created — what a wake alerts about. */
+export async function backfillInboxItems(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  input: InboxBackfillInput,
+): Promise<NewInboxItem[]> {
   const subscriptions = await readInfoSubscriptions(db, profileKey);
-  if (subscriptions.length === 0) return 0;
+  if (subscriptions.length === 0) return [];
 
   const cupIds = new Set(subscriptions.map((subscription) => subscription.cupId));
   const entriesByCup = new Map<string, ReservoirEntry[]>();
@@ -245,6 +254,6 @@ export async function backfillInbox(
     now: input.now,
     subscriptions,
   });
-  if (items.length === 0) return 0;
-  return insertInboxItems(db, profileKey, items);
+  if (items.length === 0) return [];
+  return insertInboxItemsReturning(db, profileKey, items);
 }

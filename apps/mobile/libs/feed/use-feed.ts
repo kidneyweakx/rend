@@ -38,6 +38,7 @@ import {
   type CandidateSyncCoordinator,
 } from "./candidate-sync";
 import { rememberFeedPass } from "./explanation-store";
+import { shareProfileFlight } from "./profile-flight";
 import { runInboxBackfill } from "../inbox/react";
 import { scanLocalPage } from "./local-page";
 import { runLocalPipeline, type LocalPipelineResult } from "./local-pipeline";
@@ -361,14 +362,18 @@ export function useFeed() {
       avoids,
       avoidsSnapshot,
       db,
-      sync: createCandidateSync({
-        db,
-        fetchCandidates,
+      // Shared per profile with a background wake's sync (§6.3).
+      sync: shareProfileFlight(
         profileKey,
-        cupId: cup.id,
-        windowMs: CANDIDATE_WINDOW_MS,
-        isProfileCurrent: () => localProfileKey(prefs) === profileKey,
-      }),
+        createCandidateSync({
+          db,
+          fetchCandidates,
+          profileKey,
+          cupId: cup.id,
+          windowMs: CANDIDATE_WINDOW_MS,
+          isProfileCurrent: () => localProfileKey(prefs) === profileKey,
+        }),
+      ),
       adapter:
         previous?.profileKey === profileKey
           ? previous.adapter

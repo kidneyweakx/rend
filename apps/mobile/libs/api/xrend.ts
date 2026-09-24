@@ -11,6 +11,8 @@ import {
   LinkedAccountSchema,
   LinkedAccountsResponseSchema,
   PostSchema,
+  PushDeviceResponseSchema,
+  PushUnregisterResponseSchema,
   StartLinkResponseSchema,
   ReportResultSchema,
   SearchResponseSchema,
@@ -34,6 +36,11 @@ import {
   type LinkedAccountsResponse,
   type Post,
   type PostCategory,
+  type PushDeviceRegisterInput,
+  type PushDeviceResponse,
+  type PushDeviceUnregisterInput,
+  type PushUnregisterResponse,
+  type PushWakeToggleInput,
   type StartLinkResponse,
   type ReactionKind,
   type BlockList,
@@ -497,4 +504,56 @@ export async function fetchDirectory({
     schema: DirectoryResponseSchema,
     signal,
   });
+}
+
+/* ── 資訊提醒: OS wake registration (§15.3) ─────────────────────────────────── */
+//
+// A token and a boolean — nothing else fits through these schemas (they are
+// `strictObject` on the server). Quiet hours, cups and toppings stay on the
+// device. The group 404s as a whole when the instance sends no wakes.
+
+/** `PUT /v1/push/device`. `null` ⇒ this instance has no push wakes. */
+export async function registerPushDevice(
+  input: PushDeviceRegisterInput,
+): Promise<PushDeviceResponse | null> {
+  return featureAbsentOn404(
+    apiRequest("/v1/push/device", {
+      method: "PUT",
+      body: input,
+      token: token(),
+      schema: PushDeviceResponseSchema,
+    }),
+  );
+}
+
+/**
+ * `PUT /v1/push/device/wake`. `null` ⇒ 404, which here can mean either "not
+ * registered to this account" or "no push at all" — the caller registers again
+ * and lets that answer decide.
+ */
+export async function setPushDeviceWake(
+  input: PushWakeToggleInput,
+): Promise<PushDeviceResponse | null> {
+  return featureAbsentOn404(
+    apiRequest("/v1/push/device/wake", {
+      method: "PUT",
+      body: input,
+      token: token(),
+      schema: PushDeviceResponseSchema,
+    }),
+  );
+}
+
+/** `POST /v1/push/device/unregister` — before a logout or account switch. */
+export async function unregisterPushDevice(
+  input: PushDeviceUnregisterInput,
+): Promise<PushUnregisterResponse | null> {
+  return featureAbsentOn404(
+    apiRequest("/v1/push/device/unregister", {
+      method: "POST",
+      body: input,
+      token: token(),
+      schema: PushUnregisterResponseSchema,
+    }),
+  );
 }

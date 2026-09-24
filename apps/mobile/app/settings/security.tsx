@@ -9,7 +9,8 @@ import { SwipeToRemove } from '../../components/settings/SwipeToRemove';
 import { ThemedButton, ThemedText } from '../../components/themed';
 import { Spacing, bottomPad } from '../../constants/DesignSystem';
 import { apiRequest } from '../../libs/api/client';
-import { clearSession, requireToken } from '../../libs/api/session';
+import { requireToken } from '../../libs/api/session';
+import { signOutWithPush } from '../../libs/push/native';
 import {
   AuthError,
   authFailureFrom,
@@ -317,11 +318,18 @@ export default function SecurityScreen() {
             label={t('settings.signOut')}
             description={t('settings.signOut.help')}
             trailing="none"
+            disabled={busy}
             onPress={() => {
-              clearSession();
-              // The root layout's guard flips as soon as MMKV changes; dismissing
-              // this screen keeps the stack from animating out of a dead route.
-              router.dismissAll();
+              setBusy(true);
+              // Unregister this device's push token while the session can still
+              // authenticate it, then clear the session (§15.3). Bounded, so an
+              // unreachable server never keeps anyone signed in.
+              void signOutWithPush().finally(() => {
+                setBusy(false);
+                // The root layout's guard flips as soon as MMKV changes; dismissing
+                // this screen keeps the stack from animating out of a dead route.
+                router.dismissAll();
+              });
             }}
           />
           {/* Required by App Review 5.1.1(v), and reachable in two taps rather

@@ -3,10 +3,12 @@
 import { describe, expect, test } from "bun:test";
 import { createDefaultCup, type Cup, type CupsState, type Topping } from "@repo/core";
 import {
+  hasOsAlertSubscription,
   moveInfoSubscriptions,
   pruneInfoSubscriptions,
   readInfoSubscriptions,
   setInfoSubscription,
+  setInfoSubscriptionOsAlert,
 } from "./info-subscriptions";
 import { createTestDatabase } from "./test-helpers";
 
@@ -137,5 +139,87 @@ describe("moveInfoSubscriptions", () => {
     expect(await moveInfoSubscriptions(db, "guest:x", A)).toEqual({
       kind: "target_not_empty",
     });
+  });
+});
+
+describe("setInfoSubscriptionOsAlert", () => {
+  test("stores OS-alert intent on an existing bell, per profile, without touching the cup", async () => {
+    const db = await createTestDatabase();
+    const cups = state();
+    const before = JSON.stringify(cups);
+    await setInfoSubscription(db, A, cups, {
+      cupId: "cup_daily",
+      enabled: true,
+      now: NOW,
+      toppingId: "coffee",
+    });
+    expect(await hasOsAlertSubscription(db, A)).toBe(false);
+
+    expect(
+      await setInfoSubscriptionOsAlert(db, A, {
+        cupId: "cup_daily",
+        enabled: true,
+        toppingId: "coffee",
+      }),
+    ).toEqual({ kind: "updated", enabled: true });
+    expect(await readInfoSubscriptions(db, A)).toEqual([
+      { createdAt: NOW, cupId: "cup_daily", osAlertEnabled: true, toppingId: "coffee" },
+    ]);
+    expect(await hasOsAlertSubscription(db, A)).toBe(true);
+    expect(await hasOsAlertSubscription(db, B)).toBe(false);
+    expect(JSON.stringify(cups)).toBe(before);
+
+    // Re-toggling the bell on keeps both the first createdAt and the intent.
+    await setInfoSubscription(db, A, cups, {
+      cupId: "cup_daily",
+      enabled: true,
+      now: NOW + 1,
+      toppingId: "coffee",
+    });
+    expect((await readInfoSubscriptions(db, A))[0]).toMatchObject({
+      createdAt: NOW,
+      osAlertEnabled: true,
+    });
+  });
+
+  test("an OS alert rides on a bell: none without one, and it goes when the bell does", async () => {
+    const db = await createTestDatabase();
+    const cups = state();
+    expect(
+      await setInfoSubscriptionOsAlert(db, A, {
+        cupId: "cup_daily",
+        enabled: true,
+        toppingId: "coffee",
+      }),
+    ).toEqual({ kind: "not_subscribed" });
+    expect(await readInfoSubscriptions(db, A)).toEqual([]);
+
+    await setInfoSubscription(db, A, cups, {
+      cupId: "cup_daily",
+      enabled: true,
+      now: NOW,
+      toppingId: "coffee",
+    });
+    await setInfoSubscriptionOsAlert(db, A, {
+      cupId: "cup_daily",
+      enabled: true,
+      toppingId: "coffee",
+    });
+    await setInfoSubscription(db, A, cups, {
+      cupId: "cup_daily",
+      enabled: false,
+      now: NOW,
+      toppingId: "coffee",
+    });
+    expect(await hasOsAlertSubscription(db, A)).toBe(false);
+
+    // A fresh bell starts inbox-only again.
+    await setInfoSubscription(db, A, cups, {
+      cupId: "cup_daily",
+      enabled: true,
+      now: NOW + 5,
+      toppingId: "coffee",
+    });
+    expect((await readInfoSubscriptions(db, A))[0]?.osAlertEnabled).toBe(false);
   });
 });

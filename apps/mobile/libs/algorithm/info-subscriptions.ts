@@ -52,9 +52,11 @@ export type SetInfoSubscriptionResult =
 /**
  * Turn the inbox bell for one topping on or off.
  *
- * `osAlertEnabled` is always written false: it records intent for the OS alert
- * phase (§15.3), which this build does not have, so there is no switch that
- * could honestly set it.
+ * A new subscription starts inbox-only (`osAlertEnabled` false). The OS alert
+ * is a second, separate opt-in — `setInfoSubscriptionOsAlert` — because it is
+ * the one that asks the OS for permission, and §15.3 says that request happens
+ * only when someone explicitly turns on their first OS alert. Turning the bell
+ * off deletes the row, and the OS alert goes with it.
  */
 export async function setInfoSubscription(
   db: AlgorithmDatabase,
@@ -86,6 +88,48 @@ export async function setInfoSubscription(
     [profileKey, input.cupId, input.toppingId, input.now],
   );
   return { kind: "subscribed" };
+}
+
+export type SetOsAlertResult =
+  | { kind: "updated"; enabled: boolean }
+  /** No bell on that topping: an OS alert rides on an inbox subscription. */
+  | { kind: "not_subscribed" };
+
+/**
+ * Record whether this topping's new inbox items may also become OS alerts.
+ *
+ * §7.5: 「`osAlertEnabled` 只代表使用者意圖，實際權限仍以 OS permission state
+ * 為準」. So this writes intent only — it is true even while the OS permission
+ * is denied, and `libs/push/wake.ts` checks the permission at the moment an
+ * alert would be shown. Like the bell itself, it never touches the cup or its
+ * revision.
+ */
+export async function setInfoSubscriptionOsAlert(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  input: { cupId: string; toppingId: string; enabled: boolean },
+): Promise<SetOsAlertResult> {
+  const result = await db.runAsync(
+    `UPDATE info_subscriptions SET os_alert_enabled = ?
+     WHERE profile_key = ? AND cup_id = ? AND topping_id = ?`,
+    [input.enabled ? 1 : 0, profileKey, input.cupId, input.toppingId],
+  );
+  return result.changes > 0
+    ? { kind: "updated", enabled: input.enabled }
+    : { kind: "not_subscribed" };
+}
+
+/** Does anything in this profile want OS alerts? Decides the server's wake switch. */
+export async function hasOsAlertSubscription(
+  db: AlgorithmDatabase,
+  profileKey: string,
+): Promise<boolean> {
+  const row = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM info_subscriptions
+     WHERE profile_key = ? AND os_alert_enabled = 1`,
+    [profileKey],
+  );
+  return (row?.count ?? 0) > 0;
 }
 
 /**

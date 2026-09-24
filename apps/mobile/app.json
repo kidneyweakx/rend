@@ -51,7 +51,13 @@
       "expo-localization",
       "expo-web-browser",
       "expo-sqlite",
-      "expo-image"
+      "expo-image",
+      [
+        "expo-notifications",
+        {
+          "enableBackgroundRemoteNotifications": true
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

@@ -28,6 +28,7 @@ import {
 } from "../api/session";
 import { accountProfileKey, openAlgorithmDatabase } from "../algorithm";
 import { clearLocalAccountState } from "./local-account-state";
+import { forgetPushForDeletedProfile } from "../push/native";
 import { prefs, viewport } from "../storage";
 
 /**
@@ -50,6 +51,10 @@ export async function deleteAccount(): Promise<AccountDeletion> {
       const session = readSessionSync();
       try {
         if (session) {
+          // The server dropped this device's push row as its first step, so
+          // there is nothing left to unregister — only the local generation
+          // and alerts to forget before the namespace switches (§15.3).
+          await forgetPushForDeletedProfile(accountProfileKey(session.userId));
           const db = await openAlgorithmDatabase();
           await clearLocalAccountState(accountProfileKey(session.userId), {
             db,

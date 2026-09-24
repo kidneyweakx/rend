@@ -21,10 +21,12 @@ import {
   pruneInfoSubscriptions,
   readInfoSubscriptions,
   setInfoSubscription,
+  setInfoSubscriptionOsAlert,
 } from "../algorithm/info-subscriptions";
 import { readAvoidRulesSync, readCupsSync } from "../cups/store";
 import { prefs } from "../storage";
-import { backfillInbox } from "./generate";
+import type { NewInboxItem } from "../algorithm/inbox";
+import { backfillInboxItems } from "./generate";
 
 let unread: { profileKey: string; count: number } | null = null;
 const listeners = new Set<() => void>();
@@ -62,19 +64,22 @@ export function useInboxUnread(): number | null {
   return snapshot?.profileKey === profileKey ? snapshot.count : null;
 }
 
-let inFlight: Promise<number> | null = null;
+let inFlight: Promise<NewInboxItem[]> | null = null;
 
 /**
- * §15.2's backfill for the current profile. Single-flight: refresh and
- * pagination can both finish a sync, and two concurrent passes would each see
- * the other's post as not-yet-inboxed.
+ * §15.2's backfill for the current profile. Single-flight: refresh, pagination
+ * and a background wake can all finish a sync, and two concurrent passes would
+ * each see the other's post as not-yet-inboxed.
+ *
+ * Resolves to the items this pass created. The feed ignores them; a wake turns
+ * at most one into an OS alert (`libs/push/wake.ts`).
  */
-export function runInboxBackfill(): Promise<number> {
+export function runInboxBackfill(): Promise<NewInboxItem[]> {
   inFlight ??= (async () => {
     const profileKey = localProfileKey(prefs);
     try {
       const db = await openAlgorithmDatabase();
-      const inserted = await backfillInbox(db, profileKey, {
+      const inserted = await backfillInboxItems(db, profileKey, {
         avoids: readAvoidRulesSync(prefs, profileKey),
         cups: readCupsSync(prefs, profileKey),
         mode: feedModeAt(new Date()),
@@ -85,7 +90,7 @@ export function runInboxBackfill(): Promise<number> {
     } catch {
       // The inbox is best-effort bookkeeping on top of a sync that already
       // succeeded; the next sync tries again from the same reservoir.
-      return 0;
+      return [];
     }
   })().finally(() => {
     inFlight = null;
@@ -109,12 +114,39 @@ export function pruneInfoSubscriptionsFor(
 ): void {
   void openAlgorithmDatabase()
     .then((db) => pruneInfoSubscriptions(db, profileKey, state))
+    .then((removed) => {
+      if (removed > 0) emitSubscriptionsChanged(profileKey);
+    })
     .catch(() => undefined);
+}
+
+const subscriptionListeners = new Set<(profileKey: string) => void>();
+
+/**
+ * Told whenever a profile's info subscriptions may have changed — a bell, an
+ * OS alert switch, the §7.5 cascade. The push layer listens so the server's
+ * wake switch follows "does anything here still want an OS alert" without this
+ * module having to know push exists.
+ */
+export function onInfoSubscriptionsChanged(
+  listener: (profileKey: string) => void,
+): () => void {
+  subscriptionListeners.add(listener);
+  return () => subscriptionListeners.delete(listener);
+}
+
+function emitSubscriptionsChanged(profileKey: string): void {
+  for (const listener of subscriptionListeners) listener(profileKey);
 }
 
 export type InfoSubscriptionsState =
   | { kind: "loading" }
-  | { kind: "ready"; keys: ReadonlySet<string> }
+  | {
+      kind: "ready";
+      keys: ReadonlySet<string>;
+      /** The subset whose new items may also become OS alerts (§7.5 intent). */
+      osAlertKeys: ReadonlySet<string>;
+    }
   | { kind: "error" };
 
 export function infoSubscriptionKey(cupId: string, toppingId: string): string {
@@ -138,6 +170,11 @@ export function useInfoSubscriptions(profileKey: string) {
       setState({
         kind: "ready",
         keys: new Set(rows.map((row) => infoSubscriptionKey(row.cupId, row.toppingId))),
+        osAlertKeys: new Set(
+          rows
+            .filter((row) => row.osAlertEnabled)
+            .map((row) => infoSubscriptionKey(row.cupId, row.toppingId)),
+        ),
       });
     } catch {
       setState({ kind: "error" });
@@ -160,10 +197,27 @@ export function useInfoSubscriptions(profileKey: string) {
       // No backfill here: only posts that arrive *after* the bell was turned on
       // count as 「新」, so the next sync is the earliest anything can match.
       await reload();
+      emitSubscriptionsChanged(profileKey);
       return result;
     },
     [profileKey, reload],
   );
 
-  return { state, toggle };
+  /** The OS-alert intent for one subscribed topping. Permission is the caller's job. */
+  const setOsAlert = useCallback(
+    async (cupId: string, toppingId: string, enabled: boolean) => {
+      const db = await openAlgorithmDatabase();
+      const result = await setInfoSubscriptionOsAlert(db, profileKey, {
+        cupId,
+        enabled,
+        toppingId,
+      });
+      await reload();
+      emitSubscriptionsChanged(profileKey);
+      return result;
+    },
+    [profileKey, reload],
+  );
+
+  return { state, toggle, setOsAlert };
 }

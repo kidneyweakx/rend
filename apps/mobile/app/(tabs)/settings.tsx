@@ -199,6 +199,17 @@ export default function SettingsScreen() {
         />
       </SettingsSection>
 
+      {/* OS alerts are signed-in only (§15.3); a guest's inbox needs no settings. */}
+      <SettingsSection title={t('push.settings.title')}>
+        <SettingsRow
+          icon="notifications-outline"
+          label={t('push.settings.title')}
+          description={t('push.settings.subtitle')}
+          onPress={() => router.push('/settings/notifications')}
+          hidden={!account}
+        />
+      </SettingsSection>
+
       <SettingsSection title={t('settings.storage')}>
         <SettingsRow
           icon="server-outline"

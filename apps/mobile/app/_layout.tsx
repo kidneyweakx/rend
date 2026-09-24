@@ -8,6 +8,10 @@ import { useGuest } from '../libs/auth/use-guest';
 import { useSession } from '../libs/auth/use-session';
 import { I18nProvider, useT } from '../libs/i18n';
 import { useRevenueCatIdentity } from '../libs/subscription/revenuecat';
+import { useInboxAlertRouting, usePushLifecycle } from '../libs/push/native';
+// Side effect: defines the wake task at module scope, as expo-task-manager
+// requires for a background launch to find it (§15.3).
+import '../libs/push/background';
 import { GuestMergePrompt } from '../components/cups/GuestMergePrompt';
 
 /**
@@ -47,6 +51,12 @@ function RootNavigator() {
   // sign-in, sign-out, the 401 handler, account deletion. A guest never
   // configures the SDK, so no anonymous store id is minted for them.
   useRevenueCatIdentity(session?.userId ?? null);
+  // Same reason for the push token: it follows the session. Unregistering on
+  // the way *out* happens before the session is cleared (`signOutWithPush`),
+  // because by the time this sees null the token can no longer authenticate.
+  usePushLifecycle(session?.userId ?? null);
+  // A tapped info alert opens its inbox item, cold start included.
+  useInboxAlertRouting();
 
   return (
     <>

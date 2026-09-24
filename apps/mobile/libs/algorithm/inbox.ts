@@ -69,7 +69,21 @@ export async function insertInboxItems(
   profileKey: string,
   items: readonly NewInboxItem[],
 ): Promise<number> {
-  let inserted = 0;
+  return (await insertInboxItemsReturning(db, profileKey, items)).length;
+}
+
+/**
+ * `insertInboxItems`, answering *which* items were new. A background wake
+ * needs the item itself — its post and matched toppings are the alert's
+ * content — and only an item this call actually created may become one: a
+ * post that already had an item is not news (§15.2, A13).
+ */
+export async function insertInboxItemsReturning(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  items: readonly NewInboxItem[],
+): Promise<NewInboxItem[]> {
+  const inserted: NewInboxItem[] = [];
   for (const item of items) {
     const result = await db.runAsync(
       `INSERT INTO inbox_items
@@ -88,7 +102,7 @@ export async function insertInboxItems(
         JSON.stringify(item.matched),
       ],
     );
-    inserted += result.changes;
+    if (result.changes > 0) inserted.push(item);
   }
   return inserted;
 }
