@@ -79,6 +79,7 @@
       "name": "web",
       "version": "0.0.0",
       "devDependencies": {
+        "@repo/core": "*",
         "@sveltejs/adapter-static": "^3.0.10",
         "@sveltejs/kit": "^2.70.2",
         "@sveltejs/vite-plugin-svelte": "^7.2.0",

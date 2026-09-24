@@ -118,7 +118,9 @@ fediverseRoutes.get('/ap/posts/:id', async (c) => {
   const post = await getPost(storeFor(c.env), id);
   // A post that came in over the fediverse is not ours to re-publish as our own
   // note — the original already has an id on its home server.
-  if (!post || post.remote) throw notFound('No such note.');
+  // Nor is a hidden one: automatic hiding is pending review, and a Note served
+  // while it waits is a copy the restore/delete decision can no longer reach.
+  if (!post || post.remote || post.hiddenAt) throw notFound('No such note.');
 
   return activityJson({ '@context': 'https://www.w3.org/ns/activitystreams', ...noteObject(config, post) });
 });

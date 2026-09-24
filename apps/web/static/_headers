@@ -1,0 +1,30 @@
+# Workers Static Assets headers (same syntax as Pages). Applies only to files
+# served from apps/web/build — the Worker's own routes (/v1, /.well-known, /ap)
+# set their headers in code.
+#
+# The Link headers are for agents that read headers before HTML: each page
+# points at its Markdown twin and at the API catalog, and each twin points back
+# at its HTML page as canonical so a search engine does not index both.
+
+/
+  Link: </index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"; type="text/plain", </.well-known/api-catalog>; rel="api-catalog"
+
+/developers
+  Link: </developers.md>; rel="alternate"; type="text/markdown", </.well-known/api-catalog>; rel="api-catalog"
+
+/index.md
+  Content-Type: text/markdown; charset=utf-8
+  Link: <https://xrend.app/>; rel="canonical"
+
+/developers.md
+  Content-Type: text/markdown; charset=utf-8
+  Link: <https://xrend.app/developers>; rel="canonical"
+
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+
+/_app/immutable/*
+  Cache-Control: public, max-age=31536000, immutable
