@@ -29,8 +29,15 @@ import {
   type ToppingKind,
   type ToppingStrength,
 } from "@repo/core";
-import { useNavigation } from "expo-router";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Animated, {
   Easing,
   FadeIn,
@@ -58,6 +65,8 @@ import {
 } from "../../libs/inbox/react";
 import { OsAlertSwitch } from "../push/OsAlertSwitch";
 import { CupVisual } from "./CupVisual";
+import { IceGlyph, MiniCup, SugarGlyph, ToppingIcon } from "./art/Glyphs";
+import { teaPalette, type TeaPalette } from "./art/palette";
 import { CupSwitcher } from "./CupSwitcher";
 import { CupNameSheet } from "./CupNameSheet";
 import {
@@ -116,8 +125,10 @@ export function CupEditor({
   onSelectCup,
   profileKey,
 }: CupEditorProps) {
-  const { theme } = useTheme();
+  const { theme, isDark } = useTheme();
+  const palette = useMemo(() => teaPalette(theme, isDark), [theme, isDark]);
   const t = useT();
+  const router = useRouter();
   const navigation = useNavigation();
   const reducedMotion = useReducedMotion();
   const [feedbackToken, setFeedbackToken] = useState(0);
@@ -181,20 +192,6 @@ export function CupEditor({
     toppings: toppingSummary,
   });
 
-  useEffect(() => {
-    if (!hasUnsavedChanges) return undefined;
-    return navigation.addListener("beforeRemove", (event) => {
-      event.preventDefault();
-      Alert.alert(t("cups.draft.unsaved.title"), t("cups.draft.unsaved.body"), [
-        { text: t("cups.draft.unsaved.stay"), style: "cancel" },
-        {
-          text: t("cups.draft.unsaved.leave"),
-          style: "destructive",
-          onPress: () => navigation.dispatch(event.data.action),
-        },
-      ]);
-    });
-  }, [hasUnsavedChanges, navigation, t]);
 
   const saveDraft = useCallback(
     (next: RecipeDraft) => {
@@ -215,11 +212,11 @@ export function CupEditor({
     [saveDraft],
   );
 
-  const apply = () => {
+  const apply = (): boolean => {
     const result = applyRecipe(cup, draft, Date.now());
     if (result.kind !== "applied") {
       setSaveError(true);
-      return;
+      return false;
     }
     try {
       onSaveState({
@@ -233,10 +230,78 @@ export function CupEditor({
       setRecoveryAvailable(false);
       setSaveError(false);
       setFeedbackToken((value) => value + 1);
+      return true;
     } catch {
       setSaveError(true);
+      return false;
     }
   };
+
+  const discardDraft = () => {
+    clearRecipeDraftSync(cache, profileKey, cup.id);
+    setDraft(recipeDraftFromCup(cup));
+    setRecoveryAvailable(false);
+  };
+
+  /**
+   * §8.5: leaving with changes offers 「搖好」 and 「不要這次調整」 — never a
+   * silent apply and never a silent drop. `then` runs after either choice;
+   * cancelling (the third button) keeps the draft and stays put.
+   */
+  const promptUnsaved = (then?: () => void, { canStay = true } = {}) => {
+    Alert.alert(t("cups.draft.unsaved.title"), t("cups.draft.unsaved.body"), [
+      ...(canStay
+        ? [{ text: t("cups.draft.unsaved.stay"), style: "cancel" as const }]
+        : [{ text: t("cups.draft.unsaved.later"), style: "cancel" as const }]),
+      {
+        text: t("cups.draft.unsaved.discard"),
+        style: "destructive",
+        onPress: () => {
+          discardDraft();
+          then?.();
+        },
+      },
+      {
+        text: t("cups.draft.unsaved.apply"),
+        onPress: () => {
+          if (apply()) then?.();
+        },
+      },
+    ]);
+  };
+  // The listeners below outlive the render that registered them.
+  const promptRef = useRef(promptUnsaved);
+  promptRef.current = promptUnsaved;
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return undefined;
+    return navigation.addListener("beforeRemove", (event) => {
+      event.preventDefault();
+      promptRef.current(() => navigation.dispatch(event.data.action));
+    });
+  }, [hasUnsavedChanges, navigation]);
+
+  // A tab never fires `beforeRemove` — switching tabs only blurs this screen.
+  // The navigation has already happened by then, so the prompt cannot hold
+  // the person here; it still makes them choose instead of leaving a draft
+  // that silently sits there. The draft survives 「等等再說」 either way.
+  const unsavedRef = useRef(hasUnsavedChanges);
+  unsavedRef.current = hasUnsavedChanges;
+  // Set when the editor itself opens a screen on top (the menu): the draft is
+  // meant to be waiting when the person comes back, so there is nothing to ask.
+  const openingOnTop = useRef(false);
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        if (openingOnTop.current) {
+          openingOnTop.current = false;
+          return;
+        }
+        if (unsavedRef.current) promptRef.current(undefined, { canStay: false });
+      },
+      [],
+    ),
+  );
 
   const setSweetnessValue = (value: (typeof SWEETNESS_LEVELS)[number]) => {
     updateDraftCup(setSweetness(previewCup, value).cup);
@@ -286,13 +351,7 @@ export function CupEditor({
       onSelectCup(cupId);
       return;
     }
-    Alert.alert(t("cups.draft.unsaved.title"), t("cups.draft.unsaved.body"), [
-      { text: t("cups.draft.unsaved.stay"), style: "cancel" },
-      {
-        text: t("cups.draft.unsaved.leave"),
-        onPress: () => onSelectCup(cupId),
-      },
-    ]);
+    promptUnsaved(() => onSelectCup(cupId));
   };
 
   return (
@@ -331,7 +390,9 @@ export function CupEditor({
           appliedLabel={t("cups.visual.applied")}
           emptyLabel={t("cups.visual.empty")}
           feedbackToken={feedbackToken}
+          ice={draft.ice}
           summary={recipeSummary}
+          sweetness={draft.sweetness}
           toppings={draft.toppings}
         />
       </Animated.View>
@@ -353,11 +414,7 @@ export function CupEditor({
               />
               <ThemedButton
                 label={t("cups.draft.discard")}
-                onPress={() => {
-                  clearRecipeDraftSync(cache, profileKey, cup.id);
-                  setDraft(recipeDraftFromCup(cup));
-                  setRecoveryAvailable(false);
-                }}
+                onPress={discardDraft}
                 size="sm"
                 variant="ghost"
               />
@@ -375,6 +432,13 @@ export function CupEditor({
             t(`cups.sweetness.description.${level}` as TranslationKey),
           )}
           help={t("cups.sweetness.help")}
+          glyph={(level, active) => (
+            <SugarGlyph
+              level={level}
+              color={active ? theme.accent : palette.cupStroke}
+              muted={theme.text.tertiary}
+            />
+          )}
           labels={SWEETNESS_LEVELS.map((level) =>
             t(`cups.sweetness.${level}` as TranslationKey),
           )}
@@ -388,6 +452,13 @@ export function CupEditor({
             t(`cups.ice.description.${level}` as TranslationKey),
           )}
           help={t("cups.ice.help")}
+          glyph={(level, active) => (
+            <IceGlyph
+              level={level}
+              color={active ? theme.accent : palette.cupStroke}
+              muted={theme.text.tertiary}
+            />
+          )}
           labels={ICE_LEVELS.map((level) =>
             t(`cups.ice.${level}` as TranslationKey),
           )}
@@ -412,6 +483,8 @@ export function CupEditor({
                   entering={sectionEntering(reducedMotion, index * 35)}
                 >
                   <ToppingBall
+                    kind={topping.kind}
+                    palette={palette}
                     infoOn={
                       info.state.kind === "ready" &&
                       info.state.keys.has(infoSubscriptionKey(cup.id, topping.id))
@@ -436,6 +509,32 @@ export function CupEditor({
             variant="outline"
             fullWidth
           />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("menu.entry.title")}
+            accessibilityHint={t("menu.entry.body")}
+            onPress={() => {
+              openingOnTop.current = true;
+              router.push("/source/menu");
+            }}
+          >
+            <ThemedSurface variant="outlined" style={styles.menuEntry}>
+              <MiniCup palette={palette} size={36} pearls={4} />
+              <View style={styles.menuEntryText}>
+                <ThemedText variant="titleSmall">
+                  {t("menu.entry.title")}
+                </ThemedText>
+                <ThemedText variant="captionSmall" tone="secondary">
+                  {t("menu.entry.body")}
+                </ThemedText>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={theme.text.tertiary}
+              />
+            </ThemedSurface>
+          </Pressable>
         </View>
 
         <ThemedSurface variant="sunken" padded style={styles.summary}>
@@ -511,6 +610,7 @@ export function CupEditor({
       <ToppingAddSheet
         onAdd={addNewTopping}
         onCancel={() => setAddVisible(false)}
+        palette={palette}
         suggestions={toppingSuggestions}
         t={t}
         theme={theme}
@@ -596,6 +696,7 @@ export function CupEditor({
 
 function ChoiceSection<T extends string | number>({
   descriptions,
+  glyph,
   help,
   labels,
   onSelect,
@@ -604,6 +705,7 @@ function ChoiceSection<T extends string | number>({
   values,
 }: {
   descriptions: readonly string[];
+  glyph?: (value: T, active: boolean) => ReactNode;
   help: string;
   labels: readonly string[];
   onSelect: (value: T) => void;
@@ -624,6 +726,7 @@ function ChoiceSection<T extends string | number>({
             key={String(value)}
             active={value === selected}
             description={descriptions[index] ?? ""}
+            glyph={glyph?.(value, value === selected)}
             label={labels[index] ?? String(value)}
             onPress={() => onSelect(value)}
             theme={theme}
@@ -640,12 +743,14 @@ function ChoiceSection<T extends string | number>({
 function ChoiceOption({
   active,
   description,
+  glyph,
   label,
   onPress,
   theme,
 }: {
   active: boolean;
   description: string;
+  glyph?: ReactNode;
   label: string;
   onPress: () => void;
   theme: ReturnType<typeof useTheme>["theme"];
@@ -679,6 +784,7 @@ function ChoiceOption({
           },
         ]}
       >
+        {glyph}
         <ThemedText variant="caption" tone={active ? "primary" : "secondary"}>
           {label}
         </ThemedText>
@@ -689,12 +795,16 @@ function ChoiceOption({
 
 function ToppingBall({
   infoOn,
+  kind,
   label,
   onPress,
+  palette,
   strengthLabel,
 }: {
   infoOn: boolean;
+  kind: ToppingKind;
   label: string;
+  palette: TeaPalette;
   onPress: () => void;
   strengthLabel: string;
 }) {
@@ -721,12 +831,16 @@ function ToppingBall({
         }}
         style={[styles.toppingBall, { backgroundColor: theme.accentSoft }]}
       >
+        <ToppingIcon kind={kind} size={20} palette={palette} />
         <ThemedText
-          variant="titleSmall"
+          variant="caption"
           style={styles.ballText}
           numberOfLines={2}
         >
           {label}
+        </ThemedText>
+        <ThemedText variant="captionSmall" tone="tertiary">
+          {strengthLabel}
         </ThemedText>
         {infoOn ? (
           <Ionicons
@@ -806,6 +920,7 @@ function Preview({ preview }: { preview: CupPreviewState }) {
 function ToppingAddSheet({
   onAdd,
   onCancel,
+  palette,
   suggestions,
   t,
   theme,
@@ -813,6 +928,7 @@ function ToppingAddSheet({
 }: {
   onAdd: (topping: Topping) => void;
   onCancel: () => void;
+  palette: TeaPalette;
   suggestions: readonly ToppingSuggestion[];
   t: ReturnType<typeof useT>;
   theme: ReturnType<typeof useTheme>["theme"];
@@ -930,6 +1046,7 @@ function ToppingAddSheet({
                 {(["semantic", "person", "format"] as const).map((value) => (
                   <KindButton
                     key={value}
+                    icon={<ToppingIcon kind={value} size={18} palette={palette} />}
                     active={kind === value}
                     label={t(`cups.topping.kind.${value}` as TranslationKey)}
                     onPress={() => {
@@ -995,10 +1112,12 @@ function ToppingAddSheet({
 
 function KindButton({
   active,
+  icon,
   label,
   onPress,
 }: {
   active: boolean;
+  icon?: ReactNode;
   label: string;
   onPress: () => void;
 }) {
@@ -1018,6 +1137,7 @@ function KindButton({
         },
       ]}
     >
+      {icon}
       <ThemedText variant="caption" tone={active ? "primary" : "secondary"}>
         {label}
       </ThemedText>
@@ -1168,8 +1288,10 @@ const styles = StyleSheet.create({
   },
   choice: {
     alignItems: "center",
+    gap: Spacing.xxs,
     justifyContent: "center",
     minHeight: Size.recommendedTouchTarget,
+    paddingVertical: Spacing.xs,
     flexGrow: 1,
     paddingHorizontal: Spacing.xs,
     borderRadius: Radius.chip,
@@ -1182,9 +1304,10 @@ const styles = StyleSheet.create({
   },
   toppingBall: {
     alignItems: "center",
+    gap: 2,
     justifyContent: "center",
-    width: 76,
-    height: 76,
+    width: 84,
+    height: 84,
     padding: Spacing.xs,
     borderRadius: Radius.full,
     ...Shadow.subtle,
@@ -1199,6 +1322,18 @@ const styles = StyleSheet.create({
   },
   summary: {
     gap: Spacing.xs,
+  },
+  menuEntry: {
+    alignItems: "center",
+    borderRadius: Radius.lg,
+    flexDirection: "row",
+    gap: Spacing.sm,
+    minHeight: Size.recommendedTouchTarget,
+    padding: Spacing.sm,
+  },
+  menuEntryText: {
+    flex: 1,
+    gap: 2,
   },
   suggestionHeader: {
     gap: Spacing.xxs,
@@ -1247,6 +1382,8 @@ const styles = StyleSheet.create({
   },
   kindButton: {
     alignItems: "center",
+    flexDirection: "row",
+    gap: Spacing.xxs,
     justifyContent: "center",
     minHeight: Size.recommendedTouchTarget,
     paddingHorizontal: Spacing.sm,

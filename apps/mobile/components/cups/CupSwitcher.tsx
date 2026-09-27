@@ -1,10 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
-import type { Cup } from "@repo/core";
+import { useMemo } from "react";
+import { Pressable, ScrollView, StyleSheet } from "react-native";
+import { MAX_CUPS, type Cup } from "@repo/core";
 import { Radius, Size, Spacing } from "../../constants/DesignSystem";
 import { useTheme } from "../../context/ThemeContext";
 import { useT } from "../../libs/i18n";
 import { ThemedIconButton, ThemedText } from "../themed";
+import { MiniCup } from "./art/Glyphs";
+import { teaPalette } from "./art/palette";
 
 export interface CupSwitcherProps {
   cups: readonly Cup[];
@@ -19,8 +22,14 @@ export function CupSwitcher({
   onAdd,
   onSelect,
 }: CupSwitcherProps) {
-  const { theme } = useTheme();
+  const { theme, isDark } = useTheme();
   const t = useT();
+  const brewed = useMemo(() => teaPalette(theme, isDark), [theme, isDark]);
+  const plain = useMemo(
+    () => teaPalette(theme, isDark, theme.text.tertiary),
+    [theme, isDark],
+  );
+  const full = cups.length >= MAX_CUPS;
 
   return (
     <ScrollView
@@ -50,8 +59,10 @@ export function CupSwitcher({
                 },
               ]}
             >
-              <View
-                style={[styles.dot, { backgroundColor: selected ? theme.accent : theme.text.tertiary }]}
+              <MiniCup
+                palette={selected ? brewed : plain}
+                size={22}
+                pearls={Math.min(4, cup.toppings.length)}
               />
               <ThemedText
                 variant="titleSmall"
@@ -63,7 +74,20 @@ export function CupSwitcher({
             </Pressable>
           );
         })}
-      {onAdd ? (
+      {onAdd && full ? (
+        // §9.3: full is said in words, and the tap still answers — with how
+        // to manage the two there are, never with a paywall.
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("cups.limit")}
+          onPress={onAdd}
+          style={[styles.full, { borderColor: theme.glassBorder }]}
+        >
+          <ThemedText variant="captionSmall" tone="tertiary">
+            {t("cups.limit")}
+          </ThemedText>
+        </Pressable>
+      ) : onAdd ? (
         <ThemedIconButton
           accessibilityLabel={t("cups.add")}
           accessibilityRole="button"
@@ -93,10 +117,14 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
     borderWidth: 1,
   },
-  dot: {
-    width: 8,
-    height: 8,
+  full: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: Size.minTouchTarget,
+    paddingHorizontal: Spacing.sm,
     borderRadius: Radius.full,
+    borderWidth: 1,
+    borderStyle: "dashed",
   },
   add: {
     borderWidth: 1,

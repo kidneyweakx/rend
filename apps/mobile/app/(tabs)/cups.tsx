@@ -1,6 +1,6 @@
 import { Alert, ScrollView, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { addCup, removeCup, renameCup, reorderCups } from "@repo/core";
+import { addCup, MAX_CUPS, removeCup, renameCup, reorderCups } from "@repo/core";
 import { useCallback, useEffect, useState } from "react";
 import { CupEditor } from "../../components/cups/CupEditor";
 import { CupNameSheet } from "../../components/cups/CupNameSheet";
@@ -37,8 +37,8 @@ export default function CupsScreen() {
   const { avoids } = useAvoidRules();
 
   const openAdd = useCallback(() => {
-    if (state.cups.length >= 2) {
-      Alert.alert(t("cups.limit"));
+    if (state.cups.length >= MAX_CUPS) {
+      Alert.alert(t("cups.limit"), t("cups.limit.body"));
       return;
     }
     setNameSheet("add");
