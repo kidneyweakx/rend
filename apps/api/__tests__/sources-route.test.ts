@@ -5,7 +5,7 @@
 // source twice server-side (once to check it, once more for the first ingest).
 
 import { sourceId, type SourceRef } from '@repo/core';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test, setSystemTime } from 'bun:test';
 import { Hono } from 'hono';
 import type { AppBindings, Env } from '../src/env';
 import { spreadByHost } from '../src/fediverse/bootstrap';
@@ -71,6 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  setSystemTime();
 });
 
 async function authorised(): Promise<Record<string, string>> {
@@ -102,6 +103,10 @@ describe('subscribing', () => {
   });
 
   test('one source’s detail reports its real post count, not 0', async () => {
+    // A cat post, read back through a route that obeys 宵夜模式: pinned to
+    // Taipei midday so the assertion is about the count, not about the hour
+    // the suite happens to run.
+    setSystemTime(new Date('2026-08-05T04:00:00Z'));
     const headers = await authorised();
     const { ctx, settled } = executionContext();
     await app().request(
