@@ -325,6 +325,72 @@ export async function readCandidates(
 }
 
 /**
+ * The newest posts in this profile's reservoir, whatever lane or cup — for
+ * the things the phone can now answer by itself (the local topic directory).
+ */
+export async function readRecentPosts(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  limit = 500,
+): Promise<Post[]> {
+  if (limit <= 0) return [];
+  const rows = await db.getAllAsync<{ body: string }>(
+    `SELECT body FROM candidates WHERE profile_key = ?
+      ORDER BY created_at DESC, post_id ASC LIMIT ?`,
+    [profileKey, limit],
+  );
+  return rows.flatMap((row) => {
+    const post = parsePost(row.body);
+    return post ? [post] : [];
+  });
+}
+
+/**
+ * Search this profile's reservoir — §10.2 step 1, zero requests.
+ *
+ * `LIKE` narrows on the stored body; the match is then confirmed on the fields
+ * a person can actually see (the cooled text, the original, the author, the
+ * topics), so a query that only hits a JSON key such as `text` finds nothing.
+ * `%` and `_` are what the person typed, never wildcards — same rule as the
+ * server's search.
+ */
+export async function searchReservoir(
+  db: AlgorithmDatabase,
+  profileKey: string,
+  query: string,
+  limit = 30,
+): Promise<Post[]> {
+  const needle = query.trim();
+  if (!needle || limit <= 0) return [];
+  const escaped = needle.replace(/[\\%_]/g, (char) => `\\${char}`);
+  const rows = await db.getAllAsync<{ body: string }>(
+    `SELECT body FROM candidates
+      WHERE profile_key = ? AND body LIKE ? ESCAPE '\\'
+      ORDER BY created_at DESC, post_id ASC
+      LIMIT ?`,
+    [profileKey, `%${escaped}%`, limit * 4],
+  );
+  const folded = needle.toLocaleLowerCase();
+  const found: Post[] = [];
+  for (const row of rows) {
+    const post = parsePost(row.body);
+    if (!post) continue;
+    const visible = [
+      post.text,
+      post.originalText ?? "",
+      post.author.handle,
+      post.remote?.displayName ?? "",
+      ...post.topics,
+    ]
+      .join("\n")
+      .toLocaleLowerCase();
+    if (visible.includes(folded)) found.push(post);
+    if (found.length >= limit) break;
+  }
+  return found;
+}
+
+/**
  * How much unspent inventory this cup has — the low-water number §6.2 reads.
  *
  * **Counted raw**, before any hard filtering: no avoid rules, no semantic

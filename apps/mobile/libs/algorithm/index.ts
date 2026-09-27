@@ -36,6 +36,8 @@ export {
   markShown,
   mergeCandidates,
   readCandidates,
+  readRecentPosts,
+  searchReservoir,
   readCursors,
   readRecentPostIds,
   removeAuthors,

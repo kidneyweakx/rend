@@ -7,7 +7,6 @@ import {
   CandidateRequestSchema,
   CandidateResponseSchema,
   DirectoryResponseSchema,
-  FeedResponseSchema,
   LinkedAccountSchema,
   LinkedAccountsResponseSchema,
   PostSchema,
@@ -23,7 +22,7 @@ import {
   SubscriptionRefreshResponseSchema,
   SubscriptionStateSchema,
   SubscriptionsResponseSchema,
-  TopicDirectoryResponseSchema,
+  TopicPostsResponseSchema,
   ViolentModeResponseSchema,
   sourceId,
   type AuthoredPostsResponse,
@@ -31,7 +30,6 @@ import {
   type CandidateResponse,
   type CreatePostInput,
   type DirectoryResponse,
-  type FeedResponse,
   type LinkedAccount,
   type LinkedAccountsResponse,
   type Post,
@@ -55,7 +53,7 @@ import {
   type SubscriptionRefreshResponse,
   type SubscriptionState,
   type SubscriptionsResponse,
-  type TopicDirectoryResponse,
+  type TopicPostsResponse,
   type ViolentModeResponse,
 } from "@repo/core";
 import * as v from "valibot";
@@ -179,17 +177,6 @@ export async function fetchBlocks(signal?: AbortSignal): Promise<BlockList> {
   });
 }
 
-/** The softest-topics directory. Never a trending list — see the API's rank notes. */
-export async function fetchTopics(
-  signal?: AbortSignal,
-): Promise<TopicDirectoryResponse> {
-  return apiRequest("/v1/topics", {
-    token: guestToken(),
-    schema: TopicDirectoryResponseSchema,
-    signal,
-  });
-}
-
 export async function fetchTopicFeed(
   topic: string,
   {
@@ -197,7 +184,7 @@ export async function fetchTopicFeed(
     limit = 20,
     signal,
   }: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {},
-): Promise<FeedResponse> {
+): Promise<TopicPostsResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
   if (cursor) query.set("cursor", cursor);
 
@@ -205,7 +192,7 @@ export async function fetchTopicFeed(
     `/v1/topics/${encodeURIComponent(topic)}?${query.toString()}`,
     {
       token: guestToken(),
-      schema: FeedResponseSchema,
+      schema: TopicPostsResponseSchema,
       signal,
     },
   );

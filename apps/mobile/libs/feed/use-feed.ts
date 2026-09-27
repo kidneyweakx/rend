@@ -326,7 +326,7 @@ async function readRankedPage(
  * Read per page rather than captured in the context, so turning it off takes
  * effect on the very next read instead of the next context rebuild.
  */
-function violentModeOn(profileKey: string): boolean {
+export function violentModeOn(profileKey: string): boolean {
   return (
     !isGuestProfileKey(profileKey) &&
     readBoolean(prefs, PREF_KEYS.violentMode, false)
