@@ -197,6 +197,12 @@ export default function SettingsScreen() {
           description={t('settings.resetAlgorithm.help')}
           onPress={() => router.push('/settings/storage')}
         />
+        <SettingsRow
+          icon="cafe-outline"
+          label={t('server.title')}
+          description={t('server.row')}
+          onPress={() => router.push('/settings/server')}
+        />
       </SettingsSection>
 
       {/* OS alerts are signed-in only (§15.3); a guest's inbox needs no settings. */}
