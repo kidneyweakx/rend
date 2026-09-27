@@ -9,7 +9,6 @@ import { IconSize, Radius, Spacing } from '../../constants/DesignSystem';
 import { useTheme } from '../../context/ThemeContext';
 import { ApiError, type ApiErrorCode } from '../../libs/api/client';
 import { fetchDirectory } from '../../libs/api/xrend';
-import { useSession } from '../../libs/auth/use-session';
 import { useT } from '../../libs/i18n';
 
 /**
@@ -50,7 +49,6 @@ export default function DiscoverScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
-  const session = useSession();
 
   const [servers, setServers] = useState<DirectoryServer[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -159,16 +157,10 @@ export default function DiscoverScreen() {
               <ServerCard
                 key={server.domain}
                 server={server}
-                // Adding needs an account, and `source/add` does not exist
-                // without one — pushing it for a guest was a tap that did
-                // nothing at all, which is the worst version of a locked door.
-                onPress={() =>
-                  router.push(
-                    session
-                      ? `/source/add?host=${encodeURIComponent(server.domain)}`
-                      : '/sign-in'
-                  )
-                }
+                // Into the branch page, not straight to a form: it tries the
+                // branch's tags and its opt-in directory, and works for a
+                // guest because whatever is picked lives on this phone.
+                onPress={() => router.push(`/source/branch/${encodeURIComponent(server.domain)}`)}
               />
             ))}
 

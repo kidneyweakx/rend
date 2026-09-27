@@ -106,6 +106,8 @@ function RootNavigator() {
             opened straight onto the server directory instead of sign-in. The
             Settings screen is now the technical source entry point. */}
         <Stack.Protected guard={access.browseSources}>
+          <Stack.Screen name="source/menu" options={{ title: t('menu.title') }} />
+          <Stack.Screen name="source/branch/[host]" options={{ title: '' }} />
           <Stack.Screen name="source/discover" options={{ title: t('directory.title') }} />
           <Stack.Screen name="source/[id]" options={{ title: t('sources.title') }} />
         </Stack.Protected>

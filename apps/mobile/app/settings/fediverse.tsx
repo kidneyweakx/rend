@@ -120,6 +120,13 @@ export default function FediverseSourcesScreen() {
           {t('fediverse.subtitle')}
         </ThemedText>
 
+        <ThemedButton
+          size="lg"
+          label={t('menu.entry.title')}
+          onPress={() => router.push('/source/menu')}
+          fullWidth
+        />
+
         <SettingsSection title={t('fediverse.mode.section')}>
           <View style={styles.modes}>
             <ModeOption

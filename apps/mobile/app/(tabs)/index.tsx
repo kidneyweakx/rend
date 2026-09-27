@@ -109,6 +109,7 @@ export default function FeedScreen() {
           if (!requireAccount()) return;
           router.push("/compose");
         }}
+        onMenu={() => router.push("/source/menu")}
       />
     );
 
@@ -167,7 +168,12 @@ export default function FeedScreen() {
           <View style={styles.listHeader}>
             {stale ? <FeedStale onRetry={() => void refresh(true)} /> : null}
             {fallbackReason ? <FeedModelFallback reason={fallbackReason} /> : null}
-            {thin ? <FeedThin onAdjust={() => router.push("/(tabs)/cups")} /> : null}
+            {thin ? (
+              <FeedThin
+                onAdjust={() => router.push("/(tabs)/cups")}
+                onMenu={() => router.push("/source/menu")}
+              />
+            ) : null}
             {state.mode === "night_snack" ? <NightSnackBanner /> : null}
           </View>
         }

@@ -44,10 +44,13 @@ export function FeedEmpty({
   filtered,
   onAdjust,
   onCompose,
+  onMenu,
 }: {
   filtered?: boolean;
   onAdjust?: () => void;
   onCompose: () => void;
+  /** 聯邦飲料單 — more supply is a menu away, never a relaxed rule. */
+  onMenu?: () => void;
 }) {
   const t = useT();
   const action = filtered && onAdjust ? onAdjust : onCompose;
@@ -64,6 +67,9 @@ export function FeedEmpty({
         label={t(filtered ? 'feed.empty.filtered.action' : 'feed.empty.action')}
         onPress={action}
       />
+      {onMenu ? (
+        <ThemedButton variant="ghost" label={t('menu.entry.title')} onPress={onMenu} />
+      ) : null}
     </View>
   );
 }
@@ -139,7 +145,7 @@ export function FeedStale({ onRetry }: { onRetry: () => void }) {
  * §6.2: after the one refill, fewer than a page survived this cup's filters.
  * Said, with the way out, rather than quietly relaxing anything.
  */
-export function FeedThin({ onAdjust }: { onAdjust: () => void }) {
+export function FeedThin({ onAdjust, onMenu }: { onAdjust: () => void; onMenu?: () => void }) {
   const { theme } = useTheme();
   const t = useT();
   return (
@@ -153,6 +159,9 @@ export function FeedThin({ onAdjust }: { onAdjust: () => void }) {
         label={t('feed.empty.filtered.action')}
         onPress={onAdjust}
       />
+      {onMenu ? (
+        <ThemedButton size="sm" variant="ghost" label={t('menu.title')} onPress={onMenu} />
+      ) : null}
     </View>
   );
 }
