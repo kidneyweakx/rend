@@ -12,6 +12,7 @@ export * from './ranking';
 export * from './schemas';
 export * from './soften';
 export * from './sources';
+export * from './source-menu';
 export * from './subscription';
 export * from './topics';
 export * from './fediverse';

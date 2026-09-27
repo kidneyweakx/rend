@@ -256,3 +256,55 @@ export function formatSource(ref: SourceRef): string {
 export function sourceHandle(ref: SourceRef): string | null {
   return ref.kind === 'actor' ? `@${ref.user}@${ref.host}` : null;
 }
+
+export type ResolvedSourceInput =
+  | { kind: 'source'; source: SourceRef }
+  | { kind: 'branch'; host: string };
+
+/**
+ * What someone pasted into search, when it names a source or a server
+ * (spec §10.2 step 5): `#tag@host`, a tag URL, `@user@host`, a profile URL,
+ * or a bare hostname.
+ *
+ * `null` for everything else — ordinary words stay ordinary search. A tag goes
+ * through the same zero-tolerance check the add screen uses, so a pasted
+ * `#吵架@host` never turns into an offer to subscribe to it.
+ */
+export function resolveSourceInput(input: string): ResolvedSourceInput | null {
+  const raw = input.trim();
+  if (!raw || /\s/.test(raw)) return null;
+
+  const tagAt = /^#([^@#]+)@(.+)$/.exec(raw);
+  if (tagAt) {
+    const checked = checkTagSource(tagAt[2] ?? '', tagAt[1] ?? '');
+    return checked.ok ? { kind: 'source', source: checked.source } : null;
+  }
+
+  const isUrl = /^https?:\/\//i.test(raw);
+  if (isUrl) {
+    const url = safeUrl(raw);
+    const segments = url?.pathname.split('/').filter(Boolean) ?? [];
+    if (url && segments[0] === 'tags' && segments[1]) {
+      let name = segments[1];
+      try {
+        name = decodeURIComponent(name);
+      } catch {
+        return null;
+      }
+      const checked = checkTagSource(url.hostname, name);
+      return checked.ok ? { kind: 'source', source: checked.source } : null;
+    }
+  }
+
+  if (raw.includes('@') || isUrl) {
+    const acct = parseAcct(raw);
+    if (acct) {
+      const checked = checkActorSource(`@${acct.user}@${acct.host}`);
+      if (checked.ok) return { kind: 'source', source: checked.source };
+    }
+    if (!isUrl) return null;
+  }
+
+  const host = normalizeHost(raw);
+  return host.includes('.') && isHost(host) ? { kind: 'branch', host } : null;
+}

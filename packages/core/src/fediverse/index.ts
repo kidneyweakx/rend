@@ -3,6 +3,7 @@
 // enough to collide with anything else core exports.
 
 export * from './attachments';
+export * from './directory';
 export * from './html';
 export * from './http';
 export * from './ingest';
