@@ -265,31 +265,30 @@ export const SoftenInputSchema = v.object({
   useAi: v.optional(v.boolean(), false),
 });
 
-export const FeedQuerySchema = v.object({
-  cursor: v.optional(v.string()),
-  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(50)), 20),
-});
-
 export const FeedModeSchema = v.picklist(['normal', 'night_snack']);
 
-export const FeedResponseSchema = v.object({
+/**
+ * `GET /v1/topics/:topic` — one topic's posts, newest first.
+ *
+ * Supply order, not a ranking: the server ranks nothing (cups spec §20), so
+ * there is no `ranker` field to name a step that did not happen. `mode` stays
+ * because 宵夜模式 is a server rule and this list obeys it.
+ */
+export const TopicPostsResponseSchema = v.object({
   posts: v.array(PostSchema),
-  /** `null` when the feed is exhausted — the app shows 「你已經看完了，去睡吧」. */
+  /** `null` when the topic has nothing older. */
   nextCursor: v.nullable(v.string()),
   mode: FeedModeSchema,
-  /** Which ranker produced this page. `'rules'` today; never claim otherwise. */
-  ranker: v.picklist(['rules']),
   generatedAt: v.pipe(v.number(), v.integer()),
 });
 
 /**
  * 「我的貼文」.
  *
- * Deliberately not a `FeedResponse`: there is no ranker here and no feed mode.
- * Reusing that shape would mean sending a `ranker` field describing something
- * that never ran, and a `mode` the list does not obey — this is every post one
- * account wrote, newest first, including the ones hidden by reports, because
- * this is the only screen where their author can still reach them.
+ * Deliberately not a `TopicPostsResponse`: there is no feed mode here. Reusing
+ * that shape would mean sending a `mode` the list does not obey — this is every
+ * post one account wrote, newest first, including the ones hidden by reports,
+ * because this is the only screen where their author can still reach them.
  */
 export const AuthoredPostsResponseSchema = v.object({
   posts: v.array(PostSchema),
@@ -641,11 +640,10 @@ export const CandidateInvalidationsSchema = v.pipe(
 /**
  * What a sync gets back.
  *
- * **No `ranker`.** `FeedResponse` carries one because the server really does
- * rank that feed and the field names which ranker ran. Nothing ranks here — the
- * array order is supply order and is explicitly not UI order — so a `ranker`
- * field would be describing a step that did not happen, which is rule 8 with a
- * schema around it (§3.1.2).
+ * **No `ranker`.** The server ranks nothing — the array order is supply order
+ * and is explicitly not UI order — so a `ranker` field would be describing a
+ * step that did not happen, which is rule 8 with a schema around it (§3.1.2).
+ * The old server-ranked `GET /v1/feed` that did carry one is gone (§20).
  *
  * `mode` stays, and stays authoritative: 宵夜模式 is a server rule, and a
  * candidate API that shipped everything after 23:00 for the device to sort out
@@ -1148,8 +1146,7 @@ export type SearchResponse = v.InferOutput<typeof SearchResponseSchema>;
 export type CreatePostInput = v.InferOutput<typeof CreatePostInputSchema>;
 export type ReactInput = v.InferOutput<typeof ReactInputSchema>;
 export type SoftenInput = v.InferOutput<typeof SoftenInputSchema>;
-export type FeedQuery = v.InferOutput<typeof FeedQuerySchema>;
-export type FeedResponse = v.InferOutput<typeof FeedResponseSchema>;
+export type TopicPostsResponse = v.InferOutput<typeof TopicPostsResponseSchema>;
 export type AuthoredPostsResponse = v.InferOutput<typeof AuthoredPostsResponseSchema>;
 export type CandidateLane = v.InferOutput<typeof CandidateLaneSchema>;
 export type CandidateCursor = v.InferOutput<typeof CandidateCursorSchema>;

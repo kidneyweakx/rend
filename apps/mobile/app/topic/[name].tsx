@@ -14,9 +14,11 @@ import { useT } from '../../libs/i18n';
 import { useShowOriginals } from '../../libs/prefs';
 
 /**
- * One topic's posts, ranked by the same softness-and-freshness ranker as the
- * main feed. No cache: unlike the home feed this is not somewhere you land on
- * launch, so a cold load here is genuinely cold and the skeleton is honest.
+ * One topic's posts, newest first — the server's supply order, shown as is.
+ * The server ranks nothing; ranking lives on the phone, in the cups' local
+ * ranker, and this screen does not run it. No cache: unlike the home feed this
+ * is not somewhere you land on launch, so a cold load here is genuinely cold
+ * and the skeleton is honest.
  */
 export default function TopicScreen() {
   const { name } = useLocalSearchParams<{ name: string }>();

@@ -1,11 +1,15 @@
 import { storeFor } from '../storage/store';
-import { TopicDirectoryResponseSchema, checkTopic, feedModeAt } from '@repo/core';
-import type { FeedResponse, TopicDirectoryResponse } from '@repo/core';
+import {
+  TopicDirectoryResponseSchema,
+  allowedCategoriesAt,
+  checkTopic,
+  feedModeAt,
+} from '@repo/core';
+import type { TopicDirectoryResponse, TopicPostsResponse } from '@repo/core';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { badRequest } from '../http';
-import { recommend } from '../rank/recommend';
 import { limitFeedReads } from '../middleware/rate-limit';
 import { optionalSession } from '../session';
 import { getPostsForViewer } from '../storage/posts';
@@ -45,7 +49,12 @@ topicRoutes.get('/', async (c) => {
   return c.json(v.parse(TopicDirectoryResponseSchema, body));
 });
 
-/** `GET /v1/topics/:topic` — one topic's posts, ranked like the main feed. */
+/**
+ * `GET /v1/topics/:topic` — one topic's posts, newest first.
+ *
+ * Supply order, not a ranking: the server does not rank anything (cups spec
+ * §20, Phase 8). Whatever ordering a reader wants happens on the phone.
+ */
 topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) => {
   // Hono has already percent-decoded the path parameter. Decoding it a second
   // time turned any topic containing a literal `%` (`#100%軟`, or a stray `%`
@@ -60,49 +69,37 @@ topicRoutes.get('/:topic', validate('query', TopicFeedQuerySchema), async (c) =>
   const now = new Date();
   const mode = feedModeAt(now);
 
+  // Exactly `limit` rows. The old over-fetch existed because a ranker threw
+  // most of the window away; nothing discards candidates now. 宵夜模式 is a
+  // server rule, so it is applied in the query itself rather than after it —
+  // that way a night page is still a full page instead of a mostly-empty one.
   const [window, blockedAuthors] = await Promise.all([
-    listTopicPosts(store, checked.topic, limit * 4, cursor, {
+    listTopicPosts(store, checked.topic, limit, cursor, {
       includeRaw: c.var.violentMode,
+      categories: allowedCategoriesAt(mode === 'night_snack'),
     }),
     blockedIdsFor(store, c.var.viewerId),
   ]);
 
-  const candidates = window.postIds.flatMap((id) => {
-    const meta = window.metas.get(id);
-    // The author id is not on the link object, so author rotation cannot apply
-    // inside a single topic. Using the post id keeps every candidate distinct
-    // rather than making them all look like one prolific author.
-    return meta ? [{ id, authorId: id, ...meta }] : [];
-  });
-
-  const ranked = recommend(candidates, { now: now.getTime(), mode, limit });
-
-  // Blocking is applied after the fetch here, not in the ranker: topic link
-  // metadata has no author id, so the post body is the first place the author
-  // is known. A shorter page is the right outcome — padding it would mean
-  // serving somebody the person they blocked.
+  // Blocking is applied after the fetch here: topic link metadata has no
+  // author id, so the post body is the first place the author is known. A
+  // shorter page is the right outcome — padding it would mean serving somebody
+  // the person they blocked.
+  //
+  // The topic query already applied moderation and raw visibility. The detail
+  // query repeats them atomically, so a post hidden between the reads cannot
+  // leak through.
   const page = (
-    await getPostsForViewer(
-      store,
-      ranked.map((candidate) => candidate.id),
-      c.var.viewerId,
-      { publicView: true, includeRaw: c.var.violentMode }
-    )
+    await getPostsForViewer(store, window.postIds, c.var.viewerId, {
+      publicView: true,
+      includeRaw: c.var.violentMode,
+    })
   ).filter(({ post }) => !blockedAuthors.has(post.authorId));
 
-  // The candidate query already applied moderation and raw visibility. The
-  // detail query repeats them atomically, so a post hidden between the reads
-  // cannot leak through. The explicit block filter preserves the short-page
-  // behaviour of this route while its first query still ranks without author
-  // metadata.
-  const posts = page.map(({ post }) => post);
-  const reactions = new Map(page.map(({ post, reactions }) => [post.id, reactions]));
-
-  const body: FeedResponse = {
-    posts: posts.map((post) => toWirePost(post, reactions.get(post.id))),
+  const body: TopicPostsResponse = {
+    posts: page.map(({ post, reactions }) => toWirePost(post, reactions)),
     nextCursor: window.nextCursor,
     mode,
-    ranker: 'rules',
     generatedAt: now.getTime(),
   };
   return c.json(body);

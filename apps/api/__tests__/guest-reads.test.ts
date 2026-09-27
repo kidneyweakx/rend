@@ -44,9 +44,25 @@ function readApp(): Hono<AppBindings> {
 }
 
 describe('guest reads', () => {
-  test('the feed is readable with no Authorization header', async () => {
-    const response = await readApp().request('/v1/feed', { method: 'GET' }, env());
+  test('the candidate supply is readable with no Authorization header', async () => {
+    const response = await readApp().request(
+      '/v1/feed/candidates',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ need: { explore: 1 } }),
+      },
+      env()
+    );
     expect(response.status).toBe(200);
+  });
+
+  test('the server-ranked feed is gone: 410 with the standard error envelope', async () => {
+    const response = await readApp().request('/v1/feed', { method: 'GET' }, env());
+    expect(response.status).toBe(410);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('gone');
+    expect(body.error.message).toContain('POST /v1/feed/candidates');
   });
 
   test('topics and search are readable with no Authorization header', async () => {

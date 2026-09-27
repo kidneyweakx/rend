@@ -211,8 +211,8 @@ describe('CandidateResponseSchema', () => {
   });
 
   test('has no ranker field to claim a ranking that did not happen', () => {
-    // §3.1.2. `FeedResponse` has one because that feed really is ranked; this
-    // endpoint supplies, so the field is absent rather than set to a lie.
+    // §3.1.2. This endpoint supplies, so the field is absent rather than set
+    // to a lie.
     const parsed = v.parse(CandidateResponseSchema, response());
     expect('ranker' in parsed).toBe(false);
   });

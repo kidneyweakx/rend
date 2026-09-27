@@ -7,47 +7,42 @@ import {
   sourceHandle,
   sourceId,
 } from '@repo/core';
-import type { CandidateResponse, DeliveryReason, FeedResponse } from '@repo/core';
+import type { CandidateResponse, DeliveryReason } from '@repo/core';
 import { Hono } from 'hono';
-import * as v from 'valibot';
 import type { AppBindings } from '../env';
 import { operatorSources } from '../fediverse/config';
-import { recommend } from '../rank/recommend';
+import { fail } from '../http';
 import { limitFeedReads } from '../middleware/rate-limit';
 import { optionalSession } from '../session';
-import { getPostsForViewer, listCandidateLanes, listCandidates } from '../storage/posts';
+import { getPostsForViewer, listCandidateLanes } from '../storage/posts';
 import { validate } from './validate';
 import { toWirePost } from '../wire';
 
 export const feedRoutes = new Hono<AppBindings>();
 
+/**
+ * `GET /v1/feed` — gone. The server does not rank anything any more.
+ *
+ * This used to read a candidate window, score it and hand back a finished page.
+ * Ordering now happens on the phone (cups spec §20, Phase 8); the server only
+ * supplies, through `POST /v1/feed/candidates`. A 410 rather than a 404 so an
+ * old build can tell "this moved" from "this never existed".
+ *
+ * Registered before the middleware on purpose: saying "gone" needs no session
+ * lookup and no rate-limit bookkeeping, so it spends neither.
+ */
+feedRoutes.get('/', (c) =>
+  fail(
+    c,
+    410,
+    'gone',
+    'Server-ranked feed was removed: ranking happens on the device now. ' +
+      'Fetch candidates with POST /v1/feed/candidates and order them locally.'
+  )
+);
+
 feedRoutes.use('*', optionalSession);
 feedRoutes.use('*', limitFeedReads);
-
-/** The ranker needs more candidates than it returns — especially at 03:00. */
-const CANDIDATES_PER_PAGE = 6;
-const MAX_EXCLUDE = 50;
-
-/** Query strings are strings; this is where they stop being strings. */
-const FeedQueryWireSchema = v.object({
-  cursor: v.optional(v.string()),
-  limit: v.optional(
-    v.pipe(v.string(), v.transform(Number), v.number(), v.integer(), v.minValue(1), v.maxValue(50))
-  ),
-  /** Comma-separated ids already on screen, so an overlapping window cannot repeat them. */
-  exclude: v.optional(v.string()),
-});
-
-function parseExclude(raw: string | undefined): Set<string> {
-  if (!raw) return new Set();
-  return new Set(
-    raw
-      .split(',')
-      .map((id) => id.trim())
-      .filter(Boolean)
-      .slice(0, MAX_EXCLUDE)
-  );
-}
 
 function deliveryReason(
   lane: (typeof CANDIDATE_LANES)[number],
@@ -68,50 +63,6 @@ function deliveryReasonKey(reason: DeliveryReason): string {
   if (reason.kind === 'subscribed_source') return `subscribed_source:${reason.sourceId}`;
   return 'explore';
 }
-
-/**
- * `GET /v1/feed?cursor=&limit=&exclude=`
- *
- * Reads a window of post metadata, ranks it, then fetches only the page that
- * survived. See `rank/recommend.ts` for why engagement is not in the ranking.
- */
-feedRoutes.get('/', validate('query', FeedQueryWireSchema), async (c) => {
-  const { cursor, limit = 20, exclude } = c.req.valid('query');
-  const store = storeFor(c.env);
-  const now = new Date();
-  const mode = feedModeAt(now);
-
-  // Two queries, zero R2 operations. Blocks are a subquery on the first and
-  // reactions an aggregate on the second — both used to be one `list()` each,
-  // the second one *per post*. See spec.md §2.4.
-  const window = await listCandidates(store, limit * CANDIDATES_PER_PAGE, cursor, {
-    includeRaw: c.var.violentMode,
-    viewerId: c.var.viewerId,
-  });
-
-  const ranked = recommend(window.candidates, {
-    now: now.getTime(),
-    mode,
-    limit,
-    exclude: parseExclude(exclude),
-  });
-
-  const page = await getPostsForViewer(
-    store,
-    ranked.map((candidate) => candidate.id),
-    c.var.viewerId,
-    { publicView: true, includeRaw: c.var.violentMode }
-  );
-
-  const body: FeedResponse = {
-    posts: page.map(({ post, reactions }) => toWirePost(post, reactions)),
-    nextCursor: window.nextCursor,
-    mode,
-    ranker: 'rules',
-    generatedAt: now.getTime(),
-  };
-  return c.json(body);
-});
 
 feedRoutes.post('/candidates', validate('json', CandidateRequestSchema), async (c) => {
   const request = c.req.valid('json');

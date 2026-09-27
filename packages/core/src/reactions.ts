@@ -26,9 +26,8 @@ export function isReactionKind(value: unknown): value is ReactionKind {
 }
 
 /**
- * Total reactions on a post. Deliberately *not* surfaced as a ranking signal
- * anywhere near a "trending" list — see `recommend()` in the API, which uses it
- * only as a weak warmth term.
+ * Total reactions on a post. Deliberately *not* a ranking signal: the ranker
+ * lives on the device (`ranking.ts`) and engagement is not one of its inputs.
  */
 export function totalReactions(counts: ReactionCounts): number {
   return counts.sip + counts.melt + counts.drift;

@@ -13,10 +13,9 @@ export interface Endpoint {
 }
 
 export const PUBLIC_ENDPOINTS: Endpoint[] = [
-  { method: 'GET', path: '/v1/feed?cursor=&limit=&exclude=', what: '一頁推薦過的貼文，附目前模式（normal／night_snack）。排序不看互動數。' },
   { method: 'POST', path: '/v1/feed/candidates', what: '給裝置端排序用的候選貼文（following／channels／explore 三條資料軌），附每一則的供應理由。' },
   { method: 'GET', path: '/v1/topics', what: '話題目錄，按軟度排 —— 越吵的越後面。不是熱門榜。' },
-  { method: 'GET', path: '/v1/topics/:topic', what: '單一話題的貼文。' },
+  { method: 'GET', path: '/v1/topics/:topic?cursor=&limit=', what: '單一話題的貼文，新到舊的供應順序。伺服器不排序。' },
   { method: 'GET', path: '/v1/search?q=', what: '搜尋貼文與話題。回應帶 coveredSince，照實說明搜尋涵蓋的日期範圍。' },
   { method: 'GET', path: '/v1/sources/:id/posts', what: '某個聯邦來源（站台標籤或帳號）進來的貼文。只限本站已經在讀的來源。' },
   { method: 'GET', path: '/v1/directory/servers', what: '聯邦站台目錄，代理 FediDB，照他們的順序、不重排。' },
@@ -24,6 +23,7 @@ export const PUBLIC_ENDPOINTS: Endpoint[] = [
 ];
 
 export const DEVELOPER_NOTES = [
+  '伺服器不排序任何東西，只負責供應；排序在手機上做。舊的 `GET /v1/feed`（伺服器排好的一頁）已經移除，會回 `410 gone`，請改用 `POST /v1/feed/candidates`。',
   '所有讀取路由都有速率限制（每分鐘數十次等級）。請不要拿它當爬蟲來源 —— 內文屬於寫下它們的人。',
   '搜尋每分鐘只給 3 次。',
   '每則貼文帶 `softenedBy`（none／rules／gemini-flash），照實說明是誰改寫的；`originalText` 是原文。',

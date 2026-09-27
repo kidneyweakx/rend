@@ -30,13 +30,22 @@ export interface TopicPostWindow {
   nextCursor: string | null;
 }
 
-/** Newest-first post ids inside one topic, with the metadata needed to rank them. */
+/**
+ * Newest-first post ids inside one topic, with their index metadata.
+ *
+ * `categories`, when given, restricts the scan to those categories — how the
+ * topic route applies 宵夜模式 without reading rows only to drop them. Omitted
+ * means every category.
+ */
 export async function listTopicPosts(
   store: Store,
   topic: string,
   wanted: number,
   cursor?: string,
-  { includeRaw = false }: { includeRaw?: boolean } = {}
+  {
+    includeRaw = false,
+    categories,
+  }: { includeRaw?: boolean; categories?: readonly PostCategory[] } = {}
 ): Promise<TopicPostWindow> {
   const { results } = await store.db
     .prepare(
@@ -47,10 +56,17 @@ export async function listTopicPosts(
          AND p.hidden_at IS NULL
          AND (?2 = 1 OR p.raw = 0)
          AND (?3 IS NULL OR p.id > ?3)
+         AND (?5 IS NULL OR p.category IN (SELECT value FROM json_each(?5)))
        ORDER BY p.id
        LIMIT ?4`
     )
-    .bind(topic, includeRaw ? 1 : 0, cursor ?? null, wanted)
+    .bind(
+      topic,
+      includeRaw ? 1 : 0,
+      cursor ?? null,
+      wanted,
+      categories ? JSON.stringify(categories) : null
+    )
     .all<TopicPostRow>();
 
   const metas = new Map<string, TopicLinkMeta>();

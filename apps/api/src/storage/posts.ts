@@ -129,7 +129,7 @@ const POST_COLUMNS =
   ' hidden_at, raw, source_id, remote_json, topics_json, images_json,' +
   ' text, original_text';
 
-/** Ranking only needs these five, so the candidate scan never reads a body. */
+/** Candidate scans only need these five, so they never read a body. */
 const CANDIDATE_COLUMNS = 'id, author_id, category, heat, created_at';
 
 function parseJson<T>(value: string | null, fallback: T): T {
@@ -382,7 +382,7 @@ export async function getPosts(store: Store, ids: readonly string[]): Promise<St
     ).filter((entry): entry is [string, StoredPost] => entry[1] !== null)
   );
 
-  // Ranked order, not row order: `recommend()` decided the sequence and an
+  // Caller's order, not row order: the caller decided the sequence and an
   // `IN (…)` result set has no obligation to preserve it.
   return ids.flatMap((id) => {
     const post = resolved.get(id);
@@ -423,7 +423,7 @@ export async function getPostsForViewer(
        FROM posts p
        ${REACTION_JOIN}
        WHERE p.id IN (${placeholders})
-         -- Candidate queries filter these first for ranking and efficiency. A
+         -- Candidate queries filter these first for efficiency. A
          -- public detail read repeats them here in the same statement that
          -- returns the bodies, closing the window where moderation, a mode
          -- change, or a new block lands between the two reads.
@@ -457,7 +457,7 @@ export async function getPostsForViewer(
   );
   const byId = new Map(entries.filter((entry) => entry !== null));
 
-  // Ranked order, not row order.
+  // Caller's order, not row order.
   return ids.flatMap((id) => {
     const entry = byId.get(id);
     return entry ? [entry] : [];
@@ -683,10 +683,12 @@ export interface CandidateWindow {
 }
 
 /**
- * A window of the newest posts, ranking inputs only.
+ * A window of the newest visible posts, index columns only.
  *
- * `wanted` is a candidate count, not a page size: the ranker needs more
- * candidates than it returns, and night-snack mode discards most of them.
+ * No route reads through this any more — the server-ranked `GET /v1/feed` it
+ * fed is gone (cups spec §20), and device supply goes through
+ * {@link listCandidateLanes}. It stays as the plainest statement of the
+ * visibility rules (hidden, raw, blocks) that the storage tests pin down.
  *
  * `includeRaw` is default-deny. A caller that forgets it shows less than it
  * could rather than showing uncooled posts to somebody who never asked — the

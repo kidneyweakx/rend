@@ -1,7 +1,7 @@
-// Client-owned ranking keeps the same no-engagement principle as
-// `apps/api/src/rank/recommend.ts`, moved to the device with the candidate
-// supply boundary. Reactions, replies, dwell and viewability never enter this
-// module's rankable shape.
+// Client-owned ranking keeps the same no-engagement principle as the server
+// ranker it replaced (`apps/api/src/rank/recommend.ts`, deleted in cups spec
+// Phase 8 — the server ranks nothing now). Reactions, replies, dwell and
+// viewability never enter this module's rankable shape.
 
 import type {
   AvoidRule,
@@ -19,8 +19,9 @@ export const SCORING_VERSION = "client-ranker-v1";
 
 /**
  * The reservoir covers 48 hours, so 24 hours leaves a window-edge post with
- * 25% freshness weight. The server's 6-hour half-life would leave most of the
- * reservoir as dead weight and prevent the whole window from surfacing.
+ * 25% freshness weight. The old server ranker's 6-hour half-life would leave
+ * most of the reservoir as dead weight and prevent the whole window from
+ * surfacing.
  */
 export const FRESHNESS_HALF_LIFE_MS = 24 * 60 * 60 * 1000;
 

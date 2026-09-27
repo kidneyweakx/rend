@@ -365,8 +365,9 @@ describe('the bounded scan budget', () => {
 
   /**
    * The regression this number exists to catch. `CANDIDATES_PER_PAGE = 6` on
-   * the old feed returns 540 rows for a 90-post sync because the server ranker
-   * discards five sixths of them. There is no ranker here to discard anything.
+   * the old, now-removed `GET /v1/feed` read 540 rows for 90 posts because the
+   * server ranker discarded five sixths of them. There is no ranker here to
+   * discard anything.
    */
   test('a full 90-candidate sync returns under 100 result rows, not 540', async () => {
     await subscribedViewer();

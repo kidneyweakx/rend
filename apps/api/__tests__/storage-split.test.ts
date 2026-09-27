@@ -103,9 +103,10 @@ describe('reading a page of posts', () => {
    * list, and twenty more, one per post, purely to count three reactions.
    *
    * This is the whole route, not just the storage calls, because that is the
-   * number that shows up on the bill.
+   * number that shows up on the bill. The feed is a candidate sync now — the
+   * server-ranked `GET /v1/feed` is gone — and the guarantee moved with it.
    */
-  test('a whole feed request costs no R2 operations at all', async () => {
+  test('a whole candidate sync costs no R2 operations at all', async () => {
     await createUser(store, NOW, 'u_me');
     // The route uses the real server clock to enforce night-snack mode. Keep
     // this storage-cost fixture eligible in both day and night so the test is
@@ -122,14 +123,18 @@ describe('reading a page of posts', () => {
     const app = new Hono<AppBindings>().route('/v1/feed', feedRoutes);
     const token = await issueToken('test-secret', 'u_me', 0);
     const response = await app.request(
-      '/v1/feed?limit=20',
-      { headers: { authorization: `Bearer ${token}` } },
+      '/v1/feed/candidates',
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ need: { explore: 20 } }),
+      },
       { XREND_BUCKET: store.bucket, XREND_DB: store.db, SESSION_SECRET: 'test-secret' } as Env
     );
 
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { posts: { id: string }[] };
-    expect(body.posts).toHaveLength(posts.length);
+    const body = (await response.json()) as { candidates: { post: { id: string } }[] };
+    expect(body.candidates).toHaveLength(posts.length);
 
     expect(store.reads()).toBe(before.reads);
     // Nothing wrote either — serving a read must not touch the archive in
