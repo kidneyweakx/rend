@@ -207,12 +207,12 @@ bun run build      # → build/，由 apps/api 的 Worker 當 assets 提供
 | `DELETE` | `/v1/account` | 刪除帳號與所有相關資料 |
 | `PUT` | `/v1/account/violent-mode` | 暴力模式 |
 | `POST` | `/v1/feed/candidates` | 給裝置端排序的候選（following／channels／explore），附供應理由 |
-| `GET` | `/v1/feed` | 伺服器排序的一頁（舊路徑） |
+| `GET` | `/v1/feed` | `410 gone` —— 伺服器不排序了，排序在手機上 |
 | `POST` | `/v1/posts` | 發文。伺服器端降溫；太熱的回 `422 too_hot` |
 | `GET` | `/v1/posts/mine` | 我的貼文，含被檢舉隱藏的 |
 | `GET` `DELETE` | `/v1/posts/:id` | 單篇、刪自己的 |
 | `PUT` | `/v1/posts/:id/reaction` | `{ kind: 'sip' \| 'melt' \| 'drift' \| null }` |
-| `GET` | `/v1/topics` · `/v1/topics/:topic` | 話題目錄（按軟度排）、單一話題 |
+| `GET` | `/v1/topics` · `/v1/topics/:topic` | 話題目錄（按軟度排）、單一話題（新到舊，不排序） |
 | `GET` | `/v1/search?q=` | 找貼文和話題，回 `coveredSince` |
 | `POST` | `/v1/soften` | 預覽伺服器會存成什麼樣 |
 | `GET` `POST` `DELETE` | `/v1/sources` · `/probe` · `/:id` | 聯邦訂閱：列出、探測、訂閱、退訂 |

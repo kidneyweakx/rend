@@ -1,7 +1,7 @@
 # Client-Owned Feed 與「杯子」設計 Spec
 
 日期：2026-08-05
-狀態：Review candidate
+狀態：Implemented（Phase 0 的實機 gate 仍待 iPhone 11／Pixel 6a 實測，見 §12.3.0；其餘 Phase 1–8 已完成，見 §24）
 範圍：Expo App、Feed API、Fediverse 探索、Client-side ML、Local 資訊匣
 
 ## 0. 摘要
@@ -1595,6 +1595,10 @@ implementation plan 的輸入。
 
 見 §23。
 
+### 21.6 2026-09-28：懶伺服器、聯邦飲料單、Phase 4／8 收尾
+
+見 §24。
+
 ---
 
 ## 23. 裝置直拉（§5.6 B）成為預設，伺服器代抓（A）留作選項
@@ -1648,6 +1652,57 @@ xrend 代抓。選擇是**每個來源各自**的，設定頁的「新的來源�
   authorized-fetch 站的 outbox 改走同一人的 Mastodon API、自己串文的回覆不再被丟。
 - 離線／同步失敗但有快取時的 stale 提示、回前景同步、換杯後顯示該杯上次畫面、分頁同步 60 秒冷卻、
   compose 的宵夜判斷改讀上次伺服器 mode（原本讀一個已經沒人寫的快取）。
+
+---
+
+## 24. 2026-09-28：伺服器變懶、聯邦飲料單、收尾
+
+### 24.1 伺服器不排序任何東西（Phase 8 完成）
+
+產品方向很明確：**伺服器越沒用越好。** 它只做全站規則與供應，其他都是手機的事。
+
+| 項目 | 之前 | 現在 |
+|---|---|---|
+| `GET /v1/feed` | 伺服器 `recommend()` 排好一頁 | **410 `gone`**，訊息指向 `POST /v1/feed/candidates`；註冊在 session／rate-limit middleware 之前，不花一次 D1 讀取 |
+| `GET /v1/topics/:topic` | `recommend()`，讀 `limit × 4` 列 | 新到舊、讀剛好 `limit` 列。宵夜模式原本藏在 `recommend()` 裡，現在是 `listTopicPosts` 的 SQL `categories` 條件（頁面是滿的，不是被排序器丟到剩一半） |
+| `rank/recommend.ts`、`FeedResponse.ranker` | 存在 | 刪除；`TopicPostsResponse` 沒有 `ranker` 欄位 |
+| 搜尋分頁的話題目錄 | 每次進分頁 `GET /v1/topics` | 手機用自己的候選庫算（`localTopicDirectory`），同一條「按軟度排、不按數量」規則，計數標成 `sampled`。打開分頁零 request |
+| 設定 | — | 新增「伺服器在做什麼」：伺服器做的（很少）、只在手機上的、**伺服器會知道的**。每一行都是程式真的守著的性質 |
+
+`listCandidates` 還留著給五個測試檔用，沒有任何 route 呼叫它；把那些測試搬到 `listCandidateLanes` 之後就可以刪。
+
+### 24.2 Phase 4：搜尋與聯邦融合（完成）
+
+照 §10.2 實作：打字搜手機（候選庫 `searchReservoir`、手機來源清單、飲料單），零 request；submit 或按「去問伺服器」才打 `/v1/search`，伺服器結果以 id 跟本機結果去重。四個產品詞（人物／話題／頻道／貼文）；人物一律是聯邦帳號（§5.5）。避雷與暴力模式在本機搜尋照樣生效。
+
+貼上的東西由 core 的 `resolveSourceInput` 解析：`@user@host`、個人頁 URL、`#tag@host`、`/tags/<tag>` URL → 可試喝的卡片；裸網域 → 那家分店。標籤一樣過零容忍熱度檢查，貼一個會吵起來的標籤不會變成訂閱按鈕。自由文字可以直接「加料到這杯」（§10.3 最後一種）。
+
+### 24.3 聯邦飲料單：一個 reader 的「探索」頁，台灣優先
+
+§23 讓來源預設住在手機上之後，最弱的一環是**找來源**：只有一個 host＋tag 的表單和 FediDB 的站台清單。一般 RSS reader 都有一份整理過的目錄，聯邦宇宙更需要 —— 哪個 host 的哪個 tag 對未登入的讀者開放，從網域看不出來。
+
+做法是同一套珍珠奶茶語言：
+
+- **分店**（instance）、**品項**（一個分店的一個 tag／帳號＋人宣告的分類）、**套餐**（幾個品項一次點）。資料在 `packages/core/src/source-menu.ts`。
+- 2026-09-27 匿名實測：`social.slat.org`、`klog.tw` 的 tag timeline 開放且中文軟標籤量足；`g0v.social` tag 一律 422，但公開名冊與 outbox 開放；`taiwan.wtf` tag 開放但中文量少；`matters.town`、`mistyreverie.org` 只能讀人。飲料單上的每一個 tag 都是那天讀得到、有近期公開非 sensitive 貼文的。
+- **試喝 → 點這杯 → （也加料到這杯）。** 飲料單是那天的事實，不是承諾，所以一定先試喝。手機試喝時畫面上的樣品是跑過 `prepareRemoteNote` 的、**真的會進來的降溫後文字**；確認時沿用那次讀取匯入。加料是第二個、分開的選擇。
+- **人物從分店自己的公開名冊來**（Mastodon `/api/v1/directory`，只列本人勾 discoverable 的帳號），手機直接讀、照分店的順序、不帶數字、跳過 bot、自介只在 calm 時顯示。具名帳號只放 operator 自己的 presets —— xrend 不從人群裡挑一個陌生人放上菜單。
+- **沒有榜。** 沒有熱門、沒有訂閱數、沒有「大家都在喝」。順序就是檔案的順序。
+
+已知代價：飲料單會過期。對策是試喝（過期的那一行會誠實地說讀不到）加上 `menuItemProblems()` 的測試（保證每一行至少仍通過 add 畫面同一套驗證）；**不做**自動健康檢查 cron —— 那是伺服器替每個人去敲別人的站，正好是這一節要避免的。
+
+### 24.4 杯子插畫
+
+Cup editor 的杯子從幾何色塊換成 `react-native-svg` 插畫（`components/cups/art/`）：封膜、粗吸管、隨 accent 變色的茶（奶茶／抹茶／芋頭／蝶豆花）、甜度＝黑糖虎紋條數、冰量＝冰塊數、加料＝珍珠（語意）／布丁（人物）／椰果（形式）且大小隨濃度，旁邊坐著頭頂柚子、閉著眼睛的水豚店長。甜度與冰量的選項各有方糖與冰塊小圖。
+
+§8.1 的規則不變：**label 與 strength 文字才是權威**，加料名字是疊在畫上的真文字（不是畫進 SVG 的字），所有圖形只是次要提示；§8.6 的手搖動畫保留，Reduce Motion 下閒置動畫全部停止。
+
+### 24.5 其他收尾
+
+- §8.5：離開編輯器時的提示改成「搖好／不要這次調整／留下來」。切換 tab 不會觸發 `beforeRemove`，所以 blur 時也會問（此時已經離開，按鈕變成「等等再說」，草稿保留）。
+- §9.3：兩杯已滿時 switcher 的 `＋` 變成寫著「最多兩杯」的按鈕，點了說明怎麼管理現有的杯子，不引導付費。
+- 刪除沒人用的 `SegmentedTabs`（首頁「全部／話題」pager 的殘骸）。
+- **仍然開著的**：Phase 0 的實機 gate（§12.3）與 benchmark 畫面的清理 —— 要實機數字才能判，不能委派。
 
 ---
 

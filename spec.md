@@ -81,8 +81,8 @@ Threads 推播讓你血壓升高，xrend 只推播「毫無殺傷力但莫名療
 | # | 條件 | 怎麼驗 |
 |---|---|---|
 | 1 | 1000 DAU 的月營運成本 ≤ US$10 | 見 §2.7 的用量模型；上線後對 Cloudflare 帳單 |
-| 2 ✅ | 一頁 feed 的 R2 操作數 = **0** | `storage-split.test.ts` 用會計數的 bucket 打整條 `/v1/feed` 路由 |
-| 3 ✅ | 一頁 feed 的 D1 查詢數 ≤ 2 | `listCandidates` + `getPostsForViewer`，加上 session 讀帳號那次 |
+| 2 ✅ | 一頁 feed 的 R2 操作數 = **0** | `storage-split.test.ts` 用會計數的 bucket 打整條 `POST /v1/feed/candidates` 路由（2026-09-28 起 `GET /v1/feed` 回 410，見 cups spec §24） |
+| 3 ✅ | 一頁 feed 的 D1 查詢數 ≤ 2 | `listCandidateLanes` + `getPostsForViewer`，加上 session 讀帳號那次 |
 | 4 | `bun run check-types && bun run test` 綠 | CI |
 | 5 | 免費用戶每月 5 次 AI 降溫，用完退回規則引擎 | §3.2 的測試 |
 | 6 | `softenedBy` 永遠等於實際跑的引擎 | §3.7 的不變式測試 |
@@ -274,6 +274,8 @@ wire schema，從來不被查詢。攤平只會製造要跟 `packages/core` 同�
 `period` 用「台北時間的 YYYY-MM」當 key，所以**額度不需要重設 job** —— 換月就是換一列。
 
 ### 2.4 熱路徑：一頁 feed
+
+> 2026-09-28 註：這一節記的是當時伺服器排序的 feed。之後排序整個搬到手機、`rank/recommend.ts` 已刪除、`GET /v1/feed` 回 410 —— 見 `docs/specs/2026-08-05-client-owned-feed-cups-design.md` §24。零 R2／兩句 D1 的不變式由 `POST /v1/feed/candidates` 繼承。
 
 **查詢 1 —— 候選窗**（`recommend()` 是純函式，完全不動）：
 
@@ -488,7 +490,7 @@ Migration 用 `wrangler d1 migrations`，SQL 檔進 `apps/api/migrations/`。
 
 | ❌ | 為什麼 |
 |---|---|
-| 買曝光 / 推薦位 | 違反 `rank/recommend.ts` 的「互動數不是排序訊號」 |
+| 買曝光 / 推薦位 | 違反「互動數不是排序訊號」（排序器現在是手機上的 `packages/core/src/ranking.ts`） |
 | 繞過降溫器 | 降溫器就是產品本身 |
 | 解除宵夜模式 | 那條規則的意思是「伺服器說了算」 |
 | 關掉水豚防捲 | 等於把使用者的時間賣回給使用者自己 |

@@ -9,18 +9,21 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 - **UI 規則在下面（rules 1–11），寫任何 UI 之前先讀完。** 這些規則不是風格偏好，每一條背後都有踩過的坑。
 - **Domain 邏輯的唯一來源是 `packages/core`。** 降溫器、熱度偵測、宵夜時間、防捲計時、valibot schema 都在那裡。App 和 API 呼叫同一份函式 — 這是為什麼 compose 畫面的預覽跟伺服器實際存下來的字一模一樣。不要在 app 或 api 裡重寫一份。
 - **Never read, print, or commit**: `apps/api/.dev.vars`（本機 secrets）、任何 `.env*`。`.dev.vars.example` 和 `.env.example` 才是可以動的。
-- **Verify before claiming done**: `bun run check-types && bun run test`。動到 `packages/core` 或 `apps/api/src/rank` 的話，測試一定要跟著改。
+- **Verify before claiming done**: `bun run check-types && bun run test`。動到 `packages/core` 的話，測試一定要跟著改（排序器現在是 `packages/core/src/ranking.ts`，跑在手機上）。
 - **MMKV 需要 native build。** `bun run ios` / `bun run android`，Expo Go 跑不起來（MMKV 是 Nitro module）。`expo-sqlite` 和 `onnxruntime-react-native` 也是原生模組，同樣的限制。
-- **開工前先讀 `docs/specs/`。** 目前在做的大改是 `2026-08-05-client-owned-feed-cups-design.md`（演算法搬到 client、杯子／配方 UX）。它的 §21.2 是決策紀錄 —— 那張表推翻了本文件的一部分描述，衝突時**以 spec 為準**，並回頭修這裡。
+- **開工前先讀 `docs/specs/`。** 主要設計是 `2026-08-05-client-owned-feed-cups-design.md`（演算法搬到 client、杯子／配方 UX）。它的 §21.2、§23、§24 是決策紀錄 —— 衝突時**以 spec 為準**，並回頭修這裡。
+- **伺服器是懶的，而且要一直懶下去。** 它只做全站規則（降溫、`too_hot`、宵夜、檢舉／封鎖／隱藏、暴力模式可見性）和供應（`POST /v1/feed/candidates`）。**伺服器不排序任何東西** —— `GET /v1/feed` 回 410，話題頁是新到舊。新功能先問「手機自己做得到嗎」，做得到就不要加 endpoint。
 
 ## Layout
 
 | Path | Purpose |
 |------|---------|
-| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`fediverse/`（聯邦讀取器＋匯入規則，Worker cron 與手機共用）、`subscription.ts`（訂閱狀態與 AI 額度）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
-| `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。`src/rank/recommend.ts` 是推薦，`src/ai/` 是 Gemini Flash 的接口（含額度與 soften token），`src/billing/` 是 RevenueCat，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
+| `packages/core/` | 共用 domain：`heat.ts`（吵架偵測）、`soften.ts`（降溫器）、`night.ts`（宵夜模式）、`grind.ts`（防捲）、`topics.ts`（話題）、`sources.ts`（聯邦來源）、`source-menu.ts`（聯邦飲料單）、`fediverse/`（聯邦讀取器＋匯入規則，Worker cron 與手機共用）、`subscription.ts`（訂閱狀態與 AI 額度）、`schemas.ts`（valibot 線上契約）、`categories.ts`、`reactions.ts`、`handles.ts` |
+| `apps/api/` | Cloudflare Worker：Hono + valibot + **D1（索引）+ R2（內容）**。**沒有排序器**（排序在手機，`packages/core/src/ranking.ts`），`src/ai/` 是 Gemini Flash 的接口（含額度與 soften token），`src/billing/` 是 RevenueCat，`src/fediverse/` 是 ActivityPub，`src/links/` 是外部帳號 OAuth |
 | `apps/api/migrations/` | D1 schema。**唯一的 source of truth** —— 測試用的 `__tests__/fake-d1.ts` 直接讀這裡的 `.sql` 跑進 `bun:sqlite`，所以 schema 跟程式漂開會直接紅 |
 | `apps/mobile/` | Expo Router App |
+| `apps/mobile/components/cups/art/` | 杯子、水豚、飲料單的 SVG 插畫與 `teaPalette()`。見 rule 12 |
+| `apps/mobile/libs/search/` | 搜尋的本機那半邊（打字時零 request） |
 | `apps/mobile/components/themed/` | **Theme-aware primitives。新的 UI 一律先用這些。** |
 | `apps/mobile/context/ThemeContext.tsx` | 顏色的唯一來源 |
 | `apps/mobile/constants/DesignSystem.ts` | `Spacing` `Radius` `Typography` `Shadow` `Motion` `Size`。靜態 token，**沒有顏色** |
@@ -74,7 +77,7 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 
    三件事不要拆掉：**指數沒有「關掉」**（30 分鐘已經是最鬆的，我們不自己蓋逃生門）；**水豚是 `Modal` 不是畫面內的 overlay**（浮動 tab bar 是 navigator 畫的，畫面內的 overlay 會讓「找找看」還在一根手指之外）；**App 進背景時計時要停**（`pauseGrind`／`resumeGrind`）—— 不停的話指數設 1 分鐘時，每次回到 App 水豚都已經在等你了，而那是一句關於你沒做過的事的謊。
 
-還有一條寫在 `src/rank/recommend.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看「軟度」和「新鮮度」，剩下的是分類與作者的輪替。
+還有一條寫在 `packages/core/src/ranking.ts` 裡、但值得在這裡再講一次的：**互動數不是排序訊號**。不是反應數、不是留言數、不是停留時間。會用互動排序的 feed 最後都會學會獎勵最會激怒人的東西，那正好是我們的相反。排序只看軟度、新鮮度和使用者自己宣告的杯子配方（甜度、冰量、加料），剩下的是分類與作者的輪替 —— 而且全部在手機上跑，`toRankable()` 在排序器看到貼文之前就把反應數丟掉了。
 
 訂閱制之後多了一個誘因：**留住訂閱者**，而留存的標準做法就是拉高使用時間 —— 那正好是 `grind.ts` 在對抗的東西。趁還沒有錢的時候先寫死（`spec.md` §4）：
 
@@ -89,12 +92,15 @@ Expo Router 手機 App + Hono/D1/R2 API + 一個共用的 domain package。bun w
 Threads 的 topic，反過來做：
 
 - **標籤也要過降溫器，而且門檻是零容忍。** 貼文可以「有點熱」然後被軟化；標籤是一整串對話的永久名字，沒有軟化版本。所以 `analyzeHeat` 只要抓到**任何**訊號就退回 —— `#垃圾` 當句子連 warm 都不到，當房間名字還是不行。
-- **話題目錄按軟度排，不按數量。** `GET /v1/topics` 是「最軟的話題」，越吵的話題排越後面。這是 trending list 的相反，不是它的變體。不要加「熱門話題」。
+- **話題目錄按軟度排，不按數量。** 「最軟的話題」越吵的排越後面。這是 trending list 的相反，不是它的變體。不要加「熱門話題」。App 的搜尋分頁用手機自己的候選庫算（`libs/search/local.ts` 的 `localTopicDirectory`，零 request）；`GET /v1/topics` 留給網站和其他 client。
+- **話題頁（`GET /v1/topics/:topic`）是新到舊**，讀剛好 `limit` 列，不排序。宵夜模式在 SQL 裡套（`listTopicPosts` 的 `categories`），不是靠排序器丟掉。
 - 話題就是 ActivityPub 的 hashtag，federate 出去原樣不動。
 
-### 搜尋（`apps/api/src/routes/search.ts`）
+### 搜尋（`app/(tabs)/search.tsx`、`libs/search/local.ts`、`apps/api/src/routes/search.ts`）
 
-R2 沒有全文索引，我們也不假裝有：
+**打字只找手機上的，按搜尋才問伺服器**（spec §10.2）。打字時搜候選庫（`searchReservoir`）、手機的來源清單、飲料單，零 request；避雷與暴力模式在這裡照樣生效 —— 搜尋不是繞過避雷的側門。結果只用四個產品詞：人物（一律是聯邦帳號，站內沒有追蹤）／話題／頻道／貼文。貼上 `@user@host`、`#tag@host`、個人頁或標籤 URL 會變成可以直接試喝的卡片（core 的 `resolveSourceInput`），裸網域開那家分店。
+
+伺服器那半邊：R2 沒有全文索引，我們也不假裝有：
 
 - 話題搜尋是**完整**的（D1 `GROUP BY`）。
 - 貼文搜尋用 D1 `LIKE` 掃完整個**熱窗**，不讀 R2。回應帶 `coveredSince`，畫面照實說「找了某日期之後的貼文」；被驅逐的更舊內文仍在 R2，但不在搜尋範圍內。
@@ -291,6 +297,15 @@ const t = useT();
 
 `ThemedButton label="發布"` 直接寫死中文一樣是 bug — 使用者的語言設定會失效。
 
+### 12. 插畫 → `react-native-svg`，顏色從 `teaPalette()` 推
+
+杯子、水豚店長、飲料單招牌都是 `components/cups/art/` 裡的 SVG（`Glyphs.tsx`、`palette.ts`）。
+
+- **茶就是 accent。** `teaPalette(theme, isDark, tint?)` 從主題 token 混出每一個顏色：奶茶主題是奶茶、抹茶主題是抹茶、自訂 accent 也會重新泡一杯。分類的茶底用 `categoryTint()`。**SVG 裡一樣不准寫 hex**（rule 4）。light／dark 兩套都要看過 —— 「比茶深的黑糖」在 dark mode 要從頁面色混，不是從（淺色的）ink 混。
+- **字不畫進 SVG。** 加料的名字是疊在畫上的 `ThemedText`（可讀、可放大、有 accessibilityLabel）；圖只是裝飾。甜度＝黑糖虎紋條數、冰量＝冰塊數、加料種類＝珍珠（語意）／布丁（人物）／椰果（形式）、大小＝濃度 —— 全部是**次要**提示，旁邊一定印著字（spec §17）。
+- **動畫只動 transform／opacity，Reduce Motion 下全部停。** 閒置動畫（水豚呼吸、珍珠浮、閃光）是 `withRepeat` 的 shared value，不過 React state。
+- **不要生假料。** 空杯就是空杯，不畫「裝飾用」的珍珠 —— 杯子裡的每一顆球都代表一顆真的加料。
+
 ## Anti-patterns — 不要重蹈
 
 - **`color: '#FFFFFF'` 疊在 `backgroundColor: theme.accent` 上** → 淺色 accent 下看不見。用 `ThemedButton` 或 `readableTextOn()`。
@@ -348,6 +363,11 @@ bun run ios
 | 搜尋找不到明明存在的舊貼文 | 看 `coveredSince`；熱窗外的內文仍在 R2，但刻意不在搜尋範圍內 |
 | 訂閱了但一直沒東西 | 先看 `lastProblem`。`auth_required` 是那個站關掉未登入讀取（g0v.social 的 tag 永遠是這個），不是網路問題 |
 | 某些訂閱好像永遠不更新 | 每輪只跑 `USER_SOURCES_PER_RUN` 個，看 log 的 `deferred` |
+| 搜尋打字時沒有伺服器的結果 | 那是設計（spec §10.2）。打字只找手機上的，按搜尋（或「去問伺服器」）才送出 |
+| 飲料單上某一杯試喝說讀不到 | 試喝才是真相，飲料單只是寫下那天的事實。確認後改 `source-menu.ts`，不要在 UI 硬放行 |
+| 分店的人物名冊是空的 | 那家不是 Mastodon（Misskey／matters 沒有 `/api/v1/directory`），或名冊上真的沒人勾 discoverable。直接輸入帳號仍然可以 |
+| 杯子插畫在某個主題看不清楚 | 看 `components/cups/art/palette.ts`；dark mode 的顏色要從頁面色或 ink 混，不要從 card 混 |
+| `GET /v1/feed` 回 410 | 那是設計。伺服器不排序了，client 用 `POST /v1/feed/candidates` |
 | 同一篇文章出現兩次 | Matters 一篇會發 `Article` 加一個給 Threads 的 companion `Note`，id 不同 `url` 相同。`dedupeByUrl` 挑 `Article`（**不是挑比較長的 —— companion 反而比較長**），跨輪則靠 `fediverse/urls/` 那個 marker |
 | 訂閱畫面晚上變很空 | 那是宵夜模式，`SourcePostsResponse.mode` 會是 `night_snack` |
 | 手機直拉的來源一直沒新貼文 | 設定 → Fediverse 來源看狀態列。`auth_required` 等永久錯誤 24 小時才重試；一輪只讀 8 個、同 host 2 個，其餘排下一輪 |
@@ -513,7 +533,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 **預設清單裡的標籤是刻意挑食物／貓／日常，不是 `#台灣`。** 那個標籤在這些站上幾乎全是政黨和預算的架 —— 正好是 xrend 存在的理由的相反。降溫器不是拿來洗一個本來就不該訂的來源的。
 
-### 聯邦訂閱（`apps/api/src/routes/sources.ts`、`app/(tabs)/sources.tsx`）
+### 聯邦訂閱（`apps/api/src/routes/sources.ts`、`app/settings/fediverse.tsx`）
 
 使用者自己加來源，讀進來的東西一樣過同一道門。**來源放在哪是每個來源各自選的**（spec §23）：
 
@@ -529,7 +549,18 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 - **每輪有預算，而且會講。** `dueSources` 按 `lastRunAt` 排（沒跑過的排最前），一輪跑 `USER_SOURCES_PER_RUN` 個，`summary.deferred` 報還有幾個沒輪到。**安靜地只服務前十二個，看起來會跟跟得上一模一樣。**
 - **訂閱清單也吃宵夜模式。** `SourcePostsResponse.mode` 就是為了這個。不擋的話，「我只是在看訂閱」就是整個 app 唯一那條規則的破口。
 
-站台目錄（`routes/directory.ts`）代理 FediDB。**照他們的順序出，不重排**：一份別人社群的名單，排序是別人的編輯權，我們自己弄一個榜只會更糟。FediDB 沒有單一網域查詢也沒有搜尋，所以已經知道網域的人走 probe —— 直接問那台伺服器本來就比較準。
+站台目錄（`routes/directory.ts`）代理 FediDB。**照他們的順序出，不重排**：一份別人社群的名單，排序是別人的編輯權，我們自己弄一個榜只會更糟。FediDB 沒有單一網域查詢也沒有搜尋，所以已經知道網域的人走 probe —— 直接問那台伺服器本來就比較準。挑一個站台進的是分店頁（`app/source/branch/[host].tsx`），不是表單。
+
+### 聯邦飲料單（`packages/core/src/source-menu.ts`、`app/source/menu.tsx`）
+
+RSS reader 的「探索／推薦來源」，寫成一家手搖飲店的菜單，台灣優先。日常入口在搜尋分頁頂端、杯子編輯器、首頁「這杯今天比較淡」，技術管理仍在設定。
+
+- **分店**（instance）、**品項**（一個分店上的一個 tag 或一個帳號，附**人宣告的**分類）、**套餐**（幾個品項一起點）。資料在 core，字串在 i18n。
+- **編輯排序，不是榜。** 順序就是檔案裡寫的順序，沒有「熱門」架、沒有訂閱數。要加品項照檔案開頭的規則：匿名讀得到、最近有公開非 sensitive 的貼文、軟（食物／貓／散步／日常），而且**先實際讀過一次**。`menuItemProblems()` 有測試守著：每一行都要過 add 畫面同一套 `checkTagSource`／`checkActorSource`（含標籤零容忍熱度），tag 品項的分店必須真的開 tag 門。
+- **不挑陌生人。** 具名帳號只放 operator 自己的 presets。其他人只從分店**自己的**公開名冊來（`core/fediverse/directory.ts`，Mastodon `/api/v1/directory` 只列本人勾了 discoverable 的帳號），照分店的順序、不帶任何數字、跳過 bot（多半是新聞轉貼）、自介只在 calm 時顯示（自介不降溫 —— 改寫別人對自己的描述是替人說話 —— 所以不 calm 就不顯示）。名冊由**手機直接讀**，伺服器不代理。
+- **試喝（`TasteSheet`）→ 點這杯。** 飲料單上的每一行只是寫下那天的事實；訂之前一定試喝（`libs/fediverse/order.ts` 的 `tasteSource`，拒絕沒試喝過的 `orderSource`）。手機試喝會把讀到的貼文跑一次 `prepareRemoteNote`，畫面上三杯樣品就是**降溫後、真的會進來的字**；交給 xrend 試喝時沒有樣品，畫面照講。確認時沿用那次讀取匯入，不再敲一次（matters.town 擋連續請求）。
+- **點這杯和加料是兩個選擇**（spec §10.3）。訂完才另外問「也加料到這杯」：tag → 珍珠（semantic），帳號 → 布丁（person，target 是 `remote:@user@host`，跟 importer 給貼文的作者 id 同一個）。走 `acceptMoreOption` 同一條路，revision + 1；五顆滿了就叫人去杯子頁換，不替人挑要丟哪顆。
+- **套餐一杯一杯來**，不平行 —— 大部分品項在同一家分店，對同一台主機連發就是被限流的方式。讀不到的那杯照實標「今天讀不到」，不會進清單。
 
 ### 暴力模式（`routes/account.ts` 的 `PUT /v1/account/violent-mode`）
 
@@ -549,7 +580,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 
 實作上要保住的性質：
 
-- **過濾是 default-deny。** `listCandidates` / `listTopicPosts` 的 `includeRaw` 預設 false，忘記傳的路由會**少給**而不是多給。`c.var.violentMode` 由兩個 session middleware 都設（訪客是 false），不是 optional。
+- **過濾是 default-deny。** `listCandidateLanes` / `listTopicPosts` 的 `includeRaw` 預設 false，忘記傳的路由會**少給**而不是多給。`c.var.violentMode` 由兩個 session middleware 都設（訪客是 false），不是 optional。
 - **話題查詢 join `posts.raw`。** 不查那一欄，raw 貼文會在 feed 被擋住、卻能從它剛好帶的任何 tag 走進去。
 - **公開 detail 查詢再檢查 hidden／raw／block**，補 candidate list 和 body read 之間的空窗。
 - **收進來就是不降溫。** `text` 是作者真的寫的字、`softenedBy` 是 `'none'`、`heat` 是真的讀數。改寫完再說它降溫過就是 rule 8 講的那種謊。卡片上有「沒降溫」的 chip。
@@ -590,7 +621,7 @@ xrend 是一個 ActivityPub 伺服器。兩個方向：
 2. **不合格的改寫直接丟掉。** 空的、超過長度、比規則版還熱，就退回規則版。Fallback 是設計，不是失敗。
 3. **`engine` 誠實回報實際用了哪一個。** 見 rule 8。
 
-要換成 AI 排序的話，`recommend()` 已經是純函式了，同樣的輸入輸出形狀中間塞模型就好 — 但先讀一次上面那條「互動數不是排序訊號」再決定。
+排序早就在手機上了：`rankCup()`（core）是純函式，語意加料走裝置上的 ONNX（spec §12）。**不要**把模型排序搬回伺服器 —— 那會讓伺服器重新知道每個人的配方，正是 spec §4.1 承諾不送的東西。
 
 ## 訂閱（幫忙付水費）（`routes/subscription.ts`、`billing/revenuecat.ts`、`ai/quota.ts`、`ai/soften-token.ts`）
 
