@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **xrend 已停止營運（EOL，2026-12-27）。** 伺服器（Cloudflare Worker、D1、R2）和 App build 都已下架，`xrend.app` 不再提供服務，下面指向它的連結都已失效。這個 repo 以唯讀封存的形式公開，只供參考，不再維護、不收 issue 或 PR。
+>
+> **xrend has reached end of life (2026-12-27).** The servers and app builds are gone and `xrend.app` is offline. This repository is archived read-only for reference.
+
 <div align="center">
 
 <img src="docs/assets/banner.png" alt="xrend（軟）— 為聯邦宇宙而生的瀏覽器" width="960" />
